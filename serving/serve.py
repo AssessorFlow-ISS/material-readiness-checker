@@ -9,6 +9,8 @@ Accepts a PDF/image file, renders pages, runs EfficientNet-B0 on each page,
 returns per-page readability results + aggregated summary.
 """
 import io
+import json
+import logging
 import os
 import time
 from pathlib import Path
@@ -20,6 +22,29 @@ from torchvision import models, transforms
 from PIL import Image
 from fastapi import FastAPI, File, UploadFile, HTTPException
 from fastapi.responses import JSONResponse
+
+# =============================================================================
+# STRUCTURED LOGGING — outputs JSON logs for Cloud Logging / ELK
+# =============================================================================
+logger = logging.getLogger("mrc")
+logger.setLevel(logging.INFO)
+
+# JSON formatter for structured logging (Cloud Logging parses this automatically)
+class JSONFormatter(logging.Formatter):
+    def format(self, record):
+        log_entry = {
+            "timestamp": self.formatTime(record),
+            "severity": record.levelname,
+            "message": record.getMessage(),
+            "logger": record.name,
+        }
+        if hasattr(record, "extra_data"):
+            log_entry.update(record.extra_data)
+        return json.dumps(log_entry)
+
+handler = logging.StreamHandler()
+handler.setFormatter(JSONFormatter())
+logger.addHandler(handler)
 
 # pdf2image for rendering PDF pages
 try:
@@ -126,20 +151,271 @@ app = FastAPI(
 # Load model at startup
 model = None
 
+# =============================================================================
+# PREDICTION METRICS — tracked in-memory, exposed via /metrics
+# =============================================================================
+prediction_metrics = {
+    "total_requests": 0,
+    "total_pages_processed": 0,
+    "total_readable": 0,
+    "total_unreadable": 0,
+    "total_errors": 0,
+    "latency_sum_ms": 0.0,
+    "confidence_sum": 0.0,
+    "low_confidence_count": 0,     # confidence < 0.5
+    "predictions_log": [],          # last N predictions for drift analysis
+}
+PREDICTIONS_LOG_MAX = 1000  # keep last 1000 predictions
+
+# Active learning — save low-confidence images for human review
+REVIEW_QUEUE_DIR = os.environ.get("REVIEW_QUEUE_DIR", "/tmp/mrc_review_queue")
+CONFIDENCE_REVIEW_THRESHOLD = 0.8  # save images with confidence below this
+
+
+def log_prediction(result: dict):
+    """Log prediction for monitoring and drift detection."""
+    metrics = prediction_metrics
+
+    metrics["total_requests"] += 1
+    metrics["total_pages_processed"] += result.get("total_pages", 0)
+    metrics["total_readable"] += result.get("readable_pages", 0)
+    metrics["total_unreadable"] += result.get("unreadable_pages", 0)
+    metrics["latency_sum_ms"] += result.get("inference_time_ms", 0)
+
+    # Track confidence distribution
+    for page in result.get("page_results", []):
+        metrics["confidence_sum"] += page["confidence"]
+        if page["confidence"] < 0.5:
+            metrics["low_confidence_count"] += 1
+
+    # Store for drift analysis (circular buffer)
+    metrics["predictions_log"].append({
+        "timestamp": time.time(),
+        "file_name": result.get("file_name", "unknown"),
+        "overall_readiness": result.get("overall_readiness"),
+        "overall_confidence": result.get("overall_confidence"),
+        "total_pages": result.get("total_pages"),
+        "readable_pages": result.get("readable_pages"),
+        "unreadable_pages": result.get("unreadable_pages"),
+    })
+    if len(metrics["predictions_log"]) > PREDICTIONS_LOG_MAX:
+        metrics["predictions_log"] = metrics["predictions_log"][-PREDICTIONS_LOG_MAX:]
+
+    # Structured log — picked up by Cloud Logging / Fluentd
+    extra = {
+        "extra_data": {
+            "type": "prediction",
+            "file_name": result.get("file_name"),
+            "overall_readiness": result.get("overall_readiness"),
+            "overall_confidence": result.get("overall_confidence"),
+            "total_pages": result.get("total_pages"),
+            "readable_pages": result.get("readable_pages"),
+            "unreadable_pages": result.get("unreadable_pages"),
+            "inference_time_ms": result.get("inference_time_ms"),
+        }
+    }
+    logger.info("prediction_complete", extra=extra)
+
 
 @app.on_event("startup")
 async def startup():
     global model
-    print(f"Loading model from {MODEL_PATH}")
-    print(f"Device: {DEVICE}")
+    logger.info("Loading model", extra={"extra_data": {"model_path": MODEL_PATH, "device": DEVICE}})
     model = load_model(MODEL_PATH, DEVICE)
-    print("Model loaded successfully")
+    logger.info("Model loaded successfully")
 
 
 @app.get("/health")
 async def health():
     """Health check endpoint."""
     return {"status": "healthy", "model_loaded": model is not None}
+
+
+@app.get("/metrics")
+async def metrics():
+    """
+    Metrics endpoint for monitoring.
+    Exposes prediction counts, latency, confidence distribution, and drift indicators.
+    Scraped by Prometheus or checked by monitoring scripts.
+    """
+    m = prediction_metrics
+    total = m["total_requests"]
+    total_pages = m["total_pages_processed"]
+
+    return {
+        "total_requests": total,
+        "total_pages_processed": total_pages,
+        "total_readable_pages": m["total_readable"],
+        "total_unreadable_pages": m["total_unreadable"],
+        "total_errors": m["total_errors"],
+        "avg_latency_ms": round(m["latency_sum_ms"] / total, 2) if total > 0 else 0,
+        "avg_confidence": round(m["confidence_sum"] / total_pages, 4) if total_pages > 0 else 0,
+        "readable_ratio": round(m["total_readable"] / total_pages, 4) if total_pages > 0 else 0,
+        "low_confidence_count": m["low_confidence_count"],
+        "low_confidence_rate": round(m["low_confidence_count"] / total_pages, 4) if total_pages > 0 else 0,
+    }
+
+
+@app.get("/predictions/recent")
+async def recent_predictions():
+    """Return recent predictions for drift analysis."""
+    return {"predictions": prediction_metrics["predictions_log"][-100:]}
+
+
+# =============================================================================
+# ACTIVE LEARNING — save edge cases for human review
+# =============================================================================
+def save_edge_cases(result: dict, pages: list, file_name: str):
+    """Save low-confidence page images to review queue for human labeling."""
+    try:
+        os.makedirs(f"{REVIEW_QUEUE_DIR}/pending", exist_ok=True)
+
+        for page_result in result.get("page_results", []):
+            if page_result["confidence"] < CONFIDENCE_REVIEW_THRESHOLD:
+                page_num = page_result["page"]
+                confidence = page_result["confidence"]
+                predicted = "readable" if page_result["readiness"] else "unreadable"
+                timestamp = int(time.time())
+
+                # Save the image
+                img = pages[page_num - 1]
+                if not isinstance(img, Image.Image):
+                    continue
+
+                img_name = f"{timestamp}_{Path(file_name).stem}_page{page_num}_pred-{predicted}_conf-{confidence:.2f}.png"
+                img_path = f"{REVIEW_QUEUE_DIR}/pending/{img_name}"
+                img.save(img_path, "PNG")
+
+                # Save metadata
+                meta = {
+                    "file_name": file_name,
+                    "page": page_num,
+                    "predicted_label": predicted,
+                    "confidence": confidence,
+                    "timestamp": timestamp,
+                    "image_path": img_path,
+                    "reviewed": False,
+                    "human_label": None,
+                }
+                meta_path = img_path.replace(".png", ".json")
+                with open(meta_path, "w") as f:
+                    json.dump(meta, f, indent=2)
+
+                logger.info("edge_case_saved", extra={"extra_data": {
+                    "type": "active_learning",
+                    "file_name": file_name,
+                    "page": page_num,
+                    "predicted": predicted,
+                    "confidence": confidence,
+                }})
+
+    except Exception as e:
+        logger.warning(f"Failed to save edge case: {e}")
+
+
+@app.get("/review/pending")
+async def review_pending():
+    """List pending edge cases awaiting human review."""
+    pending_dir = f"{REVIEW_QUEUE_DIR}/pending"
+    if not os.path.exists(pending_dir):
+        return {"pending": [], "count": 0}
+
+    items = []
+    for f in sorted(os.listdir(pending_dir)):
+        if f.endswith(".json"):
+            with open(f"{pending_dir}/{f}") as fh:
+                meta = json.load(fh)
+                if not meta.get("reviewed"):
+                    items.append(meta)
+
+    return {"pending": items, "count": len(items)}
+
+
+@app.post("/review/label")
+async def review_label(image_name: str, human_label: str):
+    """
+    Human labels an edge case.
+
+    Args:
+        image_name: filename from the pending queue (without extension)
+        human_label: 'readable' or 'unreadable'
+    """
+    if human_label not in ("readable", "unreadable"):
+        raise HTTPException(status_code=400, detail="human_label must be 'readable' or 'unreadable'")
+
+    meta_path = f"{REVIEW_QUEUE_DIR}/pending/{image_name}.json"
+    img_path = f"{REVIEW_QUEUE_DIR}/pending/{image_name}.png"
+
+    if not os.path.exists(meta_path):
+        raise HTTPException(status_code=404, detail=f"Edge case not found: {image_name}")
+
+    # Update metadata
+    with open(meta_path) as f:
+        meta = json.load(f)
+
+    meta["reviewed"] = True
+    meta["human_label"] = human_label
+
+    # Move to labeled folder
+    labeled_dir = f"{REVIEW_QUEUE_DIR}/labeled/{human_label}"
+    os.makedirs(labeled_dir, exist_ok=True)
+
+    import shutil
+    new_img_path = f"{labeled_dir}/{image_name}.png"
+    new_meta_path = f"{labeled_dir}/{image_name}.json"
+
+    if os.path.exists(img_path):
+        shutil.move(img_path, new_img_path)
+    shutil.move(meta_path, new_meta_path)
+
+    meta["image_path"] = new_img_path
+    with open(new_meta_path, "w") as f:
+        json.dump(meta, f, indent=2)
+
+    logger.info("edge_case_labeled", extra={"extra_data": {
+        "type": "active_learning",
+        "image_name": image_name,
+        "predicted_label": meta["predicted_label"],
+        "human_label": human_label,
+        "was_correct": meta["predicted_label"] == human_label,
+    }})
+
+    return {
+        "status": "labeled",
+        "image_name": image_name,
+        "predicted_label": meta["predicted_label"],
+        "human_label": human_label,
+        "was_correct": meta["predicted_label"] == human_label,
+    }
+
+
+@app.get("/review/stats")
+async def review_stats():
+    """Stats on reviewed edge cases."""
+    labeled_dir = f"{REVIEW_QUEUE_DIR}/labeled"
+    if not os.path.exists(labeled_dir):
+        return {"total_reviewed": 0, "correct": 0, "incorrect": 0}
+
+    total = 0
+    correct = 0
+    for label in ["readable", "unreadable"]:
+        label_dir = f"{labeled_dir}/{label}"
+        if not os.path.exists(label_dir):
+            continue
+        for f in os.listdir(label_dir):
+            if f.endswith(".json"):
+                with open(f"{label_dir}/{f}") as fh:
+                    meta = json.load(fh)
+                    total += 1
+                    if meta.get("predicted_label") == meta.get("human_label"):
+                        correct += 1
+
+    return {
+        "total_reviewed": total,
+        "correct": correct,
+        "incorrect": total - correct,
+        "accuracy_on_edge_cases": round(correct / total, 4) if total > 0 else 0,
+    }
 
 
 @app.post("/predict")
@@ -185,6 +461,12 @@ async def predict(file: UploadFile = File(...)):
     result = predict_document(model, pages, DEVICE)
     result["file_name"] = file_name
     result["inference_time_ms"] = round((time.time() - start_time) * 1000, 2)
+
+    # Log for monitoring and drift detection
+    log_prediction(result)
+
+    # Active learning — save edge cases for human review
+    save_edge_cases(result, pages, file_name)
 
     return JSONResponse(content=result)
 

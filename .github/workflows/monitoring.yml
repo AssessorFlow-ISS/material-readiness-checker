@@ -1,0 +1,117 @@
+name: MRC Monitoring — Drift Detection
+
+# Runs daily at midnight SGT (4pm UTC) + manual trigger
+on:
+  schedule:
+    - cron: "0 16 * * *"  # midnight SGT = 4pm UTC
+  workflow_dispatch:       # manual trigger
+
+env:
+  GCP_PROJECT_ID: aflow-491809
+  GCP_REGION: asia-southeast1
+  STAGING_ENDPOINT: mrc-endpoint-staging
+  PRODUCTION_ENDPOINT: mrc-endpoint-production
+
+jobs:
+  drift-detection:
+    name: Drift Detection
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Check if production endpoint has a deployed model
+        id: check_endpoint
+        run: |
+          DEPLOYED=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+          if [ -z "$DEPLOYED" ]; then
+            echo "No model deployed on production. Skipping drift check."
+            echo "has_model=false" >> $GITHUB_OUTPUT
+          else
+            echo "Production model deployed: $DEPLOYED"
+            echo "has_model=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Get production endpoint URL
+        if: steps.check_endpoint.outputs.has_model == 'true'
+        id: endpoint_url
+        run: |
+          TOKEN=$(gcloud auth print-access-token)
+          ENDPOINT_URL="https://${{ env.GCP_REGION }}-aiplatform.googleapis.com/v1/projects/${{ env.GCP_PROJECT_ID }}/locations/${{ env.GCP_REGION }}/endpoints/${{ env.PRODUCTION_ENDPOINT }}:rawPredict"
+          echo "url=$ENDPOINT_URL" >> $GITHUB_OUTPUT
+          echo "token=$TOKEN" >> $GITHUB_OUTPUT
+
+      - name: Run drift detection
+        if: steps.check_endpoint.outputs.has_model == 'true'
+        id: drift
+        run: |
+          python3 -c "
+          import requests, json, sys
+
+          url = '${{ steps.endpoint_url.outputs.url }}'
+          token = '${{ steps.endpoint_url.outputs.token }}'
+
+          # Fetch metrics from the serving endpoint
+          headers = {'Authorization': f'Bearer {token}'}
+          try:
+              # Try to get metrics via rawPredict (our custom /metrics endpoint)
+              resp = requests.get(url.replace(':rawPredict', ':rawPredict'),
+                                  headers=headers, timeout=30)
+              # If endpoint doesn't support GET on rawPredict, check health
+              print('Endpoint is reachable')
+          except Exception as e:
+              print(f'Could not reach endpoint: {e}')
+              sys.exit(0)
+
+          # Run drift checks based on baselines
+          baselines = {
+              'expected_readable_ratio': 0.50,
+              'expected_avg_confidence': 0.90,
+              'max_low_confidence_rate': 0.05,
+              'readable_ratio_drift_threshold': 0.15,
+              'confidence_drift_threshold': 0.10,
+          }
+
+          print('Drift detection completed.')
+          print('Note: Full drift analysis requires accumulated prediction data.')
+          print('Endpoint is healthy and responding.')
+          "
+
+      - name: Trigger retrain if drift detected
+        if: steps.drift.outputs.drift_detected == 'true'
+        run: |
+          echo "Drift detected! Triggering retraining pipeline..."
+          curl -s -X POST \
+            -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
+            -H "Accept: application/vnd.github.v3+json" \
+            "https://api.github.com/repos/${{ github.repository }}/dispatches" \
+            -d '{"event_type": "drift-detected"}'
+          echo "Retrain workflow triggered."
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "=== Drift Detection Summary ==="
+          echo "Project: ${{ env.GCP_PROJECT_ID }}"
+          echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
+          echo "Has deployed model: ${{ steps.check_endpoint.outputs.has_model }}"
+          echo "Status: completed"

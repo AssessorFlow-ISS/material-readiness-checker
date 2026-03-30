@@ -2,7 +2,8 @@
 MRC Training Script — Fine-tune EfficientNet-B0 for document readability classification.
 
 Usage:
-  python train.py
+  python train.py                    # local only (no Vertex AI logging)
+  python train.py --experiment       # local + log to Vertex AI Experiments
 
 Input:
   dataset/generated/readable/    → label 1 (readable)
@@ -16,6 +17,7 @@ Output:
     classification_report.txt    → precision, recall, F1
     training_config.json         → hyperparameters used (reproducibility)
 """
+import argparse
 import json
 import time
 from pathlib import Path
@@ -37,6 +39,120 @@ from sklearn.metrics import (  # noqa: E402
     recall_score,
     f1_score,
 )
+
+
+# =============================================================================
+# VERTEX AI EXPERIMENTS — optional, enabled with --experiment flag
+# =============================================================================
+GCP_PROJECT = "accessorflow"
+GCP_LOCATION = "asia-southeast1"
+EXPERIMENT_NAME = "mrc-training"
+
+
+def init_vertex_experiment(run_name: str) -> bool:
+    """Initialize Vertex AI Experiment tracking. Returns True if successful."""
+    try:
+        from google.cloud import aiplatform
+        aiplatform.init(
+            project=GCP_PROJECT,
+            location=GCP_LOCATION,
+            experiment=EXPERIMENT_NAME,
+        )
+        aiplatform.start_run(run_name)
+        print(f"Vertex AI Experiment: {EXPERIMENT_NAME}")
+        print(f"Run: {run_name}")
+        return True
+    except Exception as e:
+        print(f"WARNING: Could not initialize Vertex AI Experiments: {e}")
+        print("Continuing without experiment tracking...")
+        return False
+
+
+def log_vertex_params(params: dict, enabled: bool):
+    """Log parameters to Vertex AI Experiments."""
+    if not enabled:
+        return
+    try:
+        from google.cloud import aiplatform
+        # Vertex AI only accepts string, int, float values
+        clean_params = {}
+        for k, v in params.items():
+            if isinstance(v, (str, int, float, bool)):
+                clean_params[k] = v
+            elif isinstance(v, list):
+                clean_params[k] = str(v)
+            else:
+                clean_params[k] = str(v)
+        aiplatform.log_params(clean_params)
+    except Exception as e:
+        print(f"WARNING: Failed to log params: {e}")
+
+
+def log_vertex_metrics(metrics: dict, enabled: bool):
+    """Log metrics to Vertex AI Experiments."""
+    if not enabled:
+        return
+    try:
+        from google.cloud import aiplatform
+        aiplatform.log_metrics(metrics)
+    except Exception as e:
+        print(f"WARNING: Failed to log metrics: {e}")
+
+
+def log_vertex_time_series(metrics: dict, step: int, enabled: bool):
+    """Log time series metrics (per-epoch) to Vertex AI Experiments."""
+    if not enabled:
+        return
+    try:
+        from google.cloud import aiplatform
+        aiplatform.log_time_series_metrics(metrics, step=step)
+    except Exception as e:
+        print(f"WARNING: Failed to log time series: {e}")
+
+
+def end_vertex_run(enabled: bool):
+    """End the Vertex AI Experiment run."""
+    if not enabled:
+        return
+    try:
+        from google.cloud import aiplatform
+        aiplatform.end_run()
+    except Exception as e:
+        print(f"WARNING: Failed to end run: {e}")
+
+
+GCS_BUCKET = "accessorflow-ml-artifacts"
+
+
+def upload_model_to_gcs(local_path: str, run_name: str):
+    """Upload model to Cloud Storage (versioned + latest)."""
+    try:
+        from google.cloud import storage
+        client = storage.Client(project=GCP_PROJECT)
+        bucket = client.bucket(GCS_BUCKET)
+
+        print()
+        print("=" * 60)
+        print("UPLOADING MODEL TO CLOUD STORAGE")
+        print("=" * 60)
+
+        # Upload as versioned (using run name)
+        versioned_path = f"models/{run_name}/model_best.pth"
+        blob_v = bucket.blob(versioned_path)
+        blob_v.upload_from_filename(local_path)
+        print(f"  Versioned: gs://{GCS_BUCKET}/{versioned_path}")
+
+        # Upload as latest (CI/CD pulls from here)
+        latest_path = "models/latest/model_best.pth"
+        blob_l = bucket.blob(latest_path)
+        blob_l.upload_from_filename(local_path)
+        print(f"  Latest:    gs://{GCS_BUCKET}/{latest_path}")
+
+        print("Model uploaded successfully.")
+
+    except Exception as e:
+        print(f"WARNING: Failed to upload model to Cloud Storage: {e}")
+        print("Upload manually: gcloud storage cp training/outputs/model_best.pth gs://accessorflow-ml-artifacts/models/latest/model_best.pth")
 
 
 # =============================================================================
@@ -260,6 +376,12 @@ def plot_confusion_matrix(y_true, y_pred, class_names, output_path):
 
 
 def main():
+    # Parse arguments
+    parser = argparse.ArgumentParser(description="MRC Training Script")
+    parser.add_argument("--experiment", action="store_true",
+                        help="Enable Vertex AI Experiment tracking")
+    args = parser.parse_args()
+
     config = CONFIG.copy()
     device = torch.device(config["device"])
     print(f"Device: {device}")
@@ -270,6 +392,16 @@ def main():
     data_dir = base / "dataset" / "generated"
     output_dir = Path(__file__).parent / "outputs"
     output_dir.mkdir(parents=True, exist_ok=True)
+
+    # Initialize Vertex AI Experiment tracking (if enabled)
+    run_name = f"run-{int(time.time())}"
+    vertex_enabled = False
+    if args.experiment:
+        print("=" * 60)
+        print("VERTEX AI EXPERIMENT TRACKING")
+        print("=" * 60)
+        vertex_enabled = init_vertex_experiment(run_name)
+        print()
 
     # Transforms
     train_transform, eval_transform = get_transforms(
@@ -284,6 +416,9 @@ def main():
         str(data_dir), train_transform, eval_transform, config
     )
     print()
+
+    # Log hyperparameters to Vertex AI
+    log_vertex_params(config, vertex_enabled)
 
     # DataLoaders
     train_loader = DataLoader(train_dataset, batch_size=config["batch_size"], shuffle=True, num_workers=0)
@@ -308,7 +443,7 @@ def main():
 
     # Learning rate scheduler — reduce on plateau
     scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-        optimizer, mode="min", factor=0.5, patience=3, verbose=True
+        optimizer, mode="min", factor=0.5, patience=3
     )
 
     # Training loop
@@ -339,6 +474,14 @@ def main():
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             torch.save(model.state_dict(), str(output_dir / "model_best.pth"))
+
+        # Log per-epoch metrics to Vertex AI
+        log_vertex_time_series({
+            "train_loss": train_loss,
+            "train_accuracy": train_acc,
+            "val_loss": val_loss,
+            "val_accuracy": val_acc,
+        }, step=epoch + 1, enabled=vertex_enabled)
 
         print(
             f"Epoch {epoch + 1:2d}/{config['epochs']}  "
@@ -371,6 +514,17 @@ def main():
     print(f"Test Recall:    {recall:.4f}")
     print(f"Test F1:        {f1:.4f}")
     print()
+
+    # Log final test metrics to Vertex AI
+    log_vertex_metrics({
+        "test_accuracy": accuracy,
+        "test_precision": precision,
+        "test_recall": recall,
+        "test_f1": f1,
+        "test_loss": test_loss,
+        "best_val_accuracy": best_val_acc,
+        "training_time_seconds": elapsed,
+    }, vertex_enabled)
 
     # Classification report
     report = classification_report(test_labels, test_preds, target_names=class_names)
@@ -425,8 +579,19 @@ def main():
     print()
     if all_passed:
         print("All metric thresholds PASSED. Model is ready for deployment.")
+
+        # Auto-upload to Cloud Storage if experiment tracking is enabled
+        if vertex_enabled:
+            upload_model_to_gcs(
+                local_path=str(output_dir / "model_best.pth"),
+                run_name=run_name,
+            )
     else:
         print("Some metric thresholds FAILED. Tune hyperparameters and retrain.")
+        print("Model NOT uploaded to Cloud Storage.")
+
+    # End Vertex AI Experiment run
+    end_vertex_run(vertex_enabled)
 
 
 if __name__ == "__main__":

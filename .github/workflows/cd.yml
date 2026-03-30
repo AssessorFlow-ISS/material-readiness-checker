@@ -1,14 +1,25 @@
 name: MRC CD Pipeline
 
 # Auto-deploy: test branch → staging, main branch → production
+# Also triggered by KFP pipeline via workflow_dispatch after model upload
 on:
   push:
     branches: [test, main]
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: "Deploy to staging or production"
+        required: false
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
 
 env:
-  GCP_PROJECT_ID: accessorflow
+  GCP_PROJECT_ID: aflow-491809
   GCP_REGION: asia-southeast1
-  DOCKER_REPO: asia-southeast1-docker.pkg.dev/accessorflow/mrc-serving
+  DOCKER_REPO: asia-southeast1-docker.pkg.dev/aflow-491809/mrc-serving
   IMAGE_NAME: mrc
   STAGING_ENDPOINT: mrc-endpoint-staging
   PRODUCTION_ENDPOINT: mrc-endpoint-production

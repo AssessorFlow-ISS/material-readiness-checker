@@ -860,6 +860,25 @@ The course teaches the **Saga Design Pattern** for scaling ML pipelines. Instead
 - Each KFP component is isolated, logged in Vertex AI Experiments, and compensable
 - If any step fails, subsequent steps don't run and compensation actions execute in reverse order
 
+### Implementation Status
+
+**Pipeline code:** Complete and compiled (`pipeline/mrc_pipeline.py` → `pipeline/mrc_pipeline.json`)
+
+**4 KFP components implemented:**
+1. `ingest_data` — downloads dataset from Cloud Storage
+2. `train_model` — fine-tunes EfficientNet-B0, outputs metrics (accuracy, precision, recall, F1)
+3. `evaluate_and_compare` — checks thresholds AND compares new model against previous best in Vertex AI Experiments. Only promotes if new model is better
+4. `upload_model` — uploads to `gs://.../models/latest/` only if `evaluate_and_compare` returns True
+
+**Comparison intelligence (Step 3):**
+- First gate: minimum thresholds (accuracy >= 90%, precision >= 90%, recall >= 85%, F1 >= 87%)
+- Second gate: fetch previous best F1 from Vertex AI Experiments — reject if new model is worse
+- Prevents regression: a model that passes thresholds but is worse than production gets rejected
+
+**Known issue:** Vertex AI `custom_model_training_cpus` quota in `asia-southeast1` is limited to 1 for this project. KFP pipeline requires at least 2 CPUs. Quota increase has been requested. Pipeline graph renders correctly on Vertex AI console and code compiles successfully — pending quota approval to run end-to-end.
+
+**Workaround:** Local training with `python3 training/train.py --experiment` performs the same training + evaluation + auto-upload workflow. The comparison logic (vs previous best) is unique to the KFP pipeline.
+
 ---
 
 ## 20. Cost Optimization (Slide 04 — Original)

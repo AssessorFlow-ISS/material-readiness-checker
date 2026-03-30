@@ -1,0 +1,116 @@
+name: MRC Retrain — KFP Pipeline
+
+# Runs monthly on 1st at 2am SGT (6pm UTC prev day) + manual trigger + drift trigger
+on:
+  schedule:
+    - cron: "0 18 1 * *"  # 1st of each month, 2am SGT = 6pm UTC prev day
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: "Number of training epochs"
+        required: false
+        default: "20"
+        type: string
+      learning_rate:
+        description: "Learning rate"
+        required: false
+        default: "0.001"
+        type: string
+  repository_dispatch:
+    types: [drift-detected]  # triggered by monitoring workflow
+
+env:
+  GCP_PROJECT_ID: aflow-491809
+  GCP_REGION: asia-southeast1
+  DATA_BUCKET: accessorflow-ml-artifacts
+
+jobs:
+  retrain:
+    name: Run KFP Training Pipeline
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install google-cloud-aiplatform kfp
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Set parameters
+        id: params
+        run: |
+          # Use workflow_dispatch inputs if provided, otherwise defaults
+          EPOCHS="${{ github.event.inputs.epochs || '20' }}"
+          LR="${{ github.event.inputs.learning_rate || '0.001' }}"
+          RUN_NAME="kfp-run-$(date +%s)"
+          echo "epochs=$EPOCHS" >> $GITHUB_OUTPUT
+          echo "learning_rate=$LR" >> $GITHUB_OUTPUT
+          echo "run_name=$RUN_NAME" >> $GITHUB_OUTPUT
+          echo "Training with epochs=$EPOCHS, lr=$LR, run=$RUN_NAME"
+
+      - name: Compile and submit KFP pipeline
+        run: |
+          python3 -c "
+          import time
+          from google.cloud import aiplatform
+          from kfp import compiler
+
+          # Import pipeline
+          import sys
+          sys.path.insert(0, '.')
+          from pipeline.mrc_pipeline import mrc_training_pipeline, PIPELINE_PROJECT, GCP_REGION, GCS_BUCKET, EXPERIMENT_NAME
+
+          # Compile
+          compiler.Compiler().compile(
+              pipeline_func=mrc_training_pipeline,
+              package_path='pipeline/mrc_pipeline.json',
+          )
+          print('Pipeline compiled')
+
+          # Submit
+          aiplatform.init(project='${{ env.GCP_PROJECT_ID }}', location='${{ env.GCP_REGION }}')
+
+          job = aiplatform.PipelineJob(
+              display_name='mrc-retrain-${{ steps.params.outputs.run_name }}',
+              template_path='pipeline/mrc_pipeline.json',
+              pipeline_root=f'gs://${{ env.DATA_BUCKET }}/pipelines',
+              parameter_values={
+                  'run_name': '${{ steps.params.outputs.run_name }}',
+                  'epochs': int('${{ steps.params.outputs.epochs }}'),
+                  'learning_rate': float('${{ steps.params.outputs.learning_rate }}'),
+                  'github_repo': 'assessorflow/material_readiness_checker',
+                  'github_token': '${{ secrets.GITHUB_TOKEN }}',
+              },
+              enable_caching=False,
+          )
+
+          try:
+              job.submit(experiment='mrc-training')
+          except RuntimeError:
+              job.submit()
+
+          print(f'Pipeline submitted: ${{ steps.params.outputs.run_name }}')
+          print(f'View at: https://console.cloud.google.com/vertex-ai/pipelines?project=${{ env.GCP_PROJECT_ID }}')
+          "
+
+      - name: Summary
+        run: |
+          echo "=== Retrain Summary ==="
+          echo "Run name: ${{ steps.params.outputs.run_name }}"
+          echo "Epochs: ${{ steps.params.outputs.epochs }}"
+          echo "Learning rate: ${{ steps.params.outputs.learning_rate }}"
+          echo "Trigger: ${{ github.event_name }}"
+          echo "Pipeline submitted to: ${{ env.GCP_PROJECT_ID }}"
