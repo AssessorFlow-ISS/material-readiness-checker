@@ -1,0 +1,144 @@
+name: MRC CD Pipeline
+
+# Trigger on push to main (after CI passes) or manual dispatch
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_target:
+        description: "Deploy to staging or production"
+        required: true
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+
+env:
+  GCP_PROJECT_ID: accessorflow
+  GCP_REGION: asia-southeast1
+  DOCKER_REPO: asia-southeast1-docker.pkg.dev/accessorflow/mrc-serving
+  IMAGE_NAME: mrc
+  STAGING_ENDPOINT: mrc-endpoint-staging
+  PRODUCTION_ENDPOINT: mrc-endpoint-production
+
+jobs:
+  # ──────────────────────────────────────────────
+  # Job 1: Deploy to Staging
+  # ──────────────────────────────────────────────
+  deploy-staging:
+    name: Deploy to Staging
+    runs-on: ubuntu-latest
+    outputs:
+      model_id: ${{ steps.upload.outputs.model_id }}
+      deployed_model_id: ${{ steps.deploy.outputs.deployed_model_id }}
+    steps:
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Upload model to Vertex AI Model Registry
+        id: upload
+        run: |
+          RESULT=$(gcloud ai models upload \
+            --region=${{ env.GCP_REGION }} \
+            --display-name=mrc-${{ github.sha }} \
+            --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            --container-health-route=/health \
+            --container-predict-route=/predict \
+            --container-ports=8080 \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(model)" 2>&1)
+          MODEL_ID=$(echo $RESULT | grep -oP 'models/\K[0-9]+')
+          echo "model_id=$MODEL_ID" >> $GITHUB_OUTPUT
+          echo "Model ID: $MODEL_ID"
+
+      - name: Deploy to staging endpoint
+        id: deploy
+        run: |
+          gcloud ai endpoints deploy-model ${{ env.STAGING_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --model=${{ steps.upload.outputs.model_id }} \
+            --display-name=mrc-${{ github.sha }} \
+            --machine-type=n1-standard-2 \
+            --min-replica-count=1 \
+            --max-replica-count=1 \
+            --project=${{ env.GCP_PROJECT_ID }}
+
+      - name: Run smoke tests
+        run: |
+          echo "Running smoke tests against staging endpoint..."
+          TOKEN=$(gcloud auth print-access-token)
+          ENDPOINT_URL="https://${{ env.GCP_REGION }}-aiplatform.googleapis.com/v1/projects/${{ env.GCP_PROJECT_ID }}/locations/${{ env.GCP_REGION }}/endpoints/${{ env.STAGING_ENDPOINT }}:rawPredict"
+
+          # Health check — verify endpoint is responding
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer $TOKEN" \
+            -H "Content-Type: application/json" \
+            -d '{}' \
+            "$ENDPOINT_URL")
+
+          if [ "$RESPONSE" = "400" ] || [ "$RESPONSE" = "422" ]; then
+            echo "Smoke test PASSED — endpoint is responding (got expected $RESPONSE for empty request)"
+          else
+            echo "Smoke test FAILED — unexpected response code: $RESPONSE"
+            exit 1
+          fi
+
+      - name: Undeploy from staging (cleanup)
+        if: always()
+        run: |
+          # Get deployed model ID and undeploy
+          DEPLOYED_ID=$(gcloud ai endpoints describe ${{ env.STAGING_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+          if [ -n "$DEPLOYED_ID" ]; then
+            gcloud ai endpoints undeploy-model ${{ env.STAGING_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --deployed-model-id=$DEPLOYED_ID \
+              --project=${{ env.GCP_PROJECT_ID }} || true
+          fi
+
+  # ──────────────────────────────────────────────
+  # Job 2: Deploy to Production (manual approval)
+  # ──────────────────────────────────────────────
+  deploy-production:
+    name: Deploy to Production
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_target == 'production'
+    environment: production  # Requires manual approval in GitHub Settings
+    steps:
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Deploy to production endpoint (canary 10%)
+        run: |
+          echo "Deploying to production with canary traffic split..."
+          gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --model=${{ needs.deploy-staging.outputs.model_id }} \
+            --display-name=mrc-${{ github.sha }} \
+            --machine-type=n1-standard-2 \
+            --min-replica-count=1 \
+            --max-replica-count=2 \
+            --traffic-split=0=10 \
+            --project=${{ env.GCP_PROJECT_ID }}
+
+      - name: Notify deployment
+        run: |
+          echo "Production deployment complete (canary 10%)"
+          echo "Model: ${{ needs.deploy-staging.outputs.model_id }}"
+          echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
+          echo "Next: Monitor metrics, then promote to 100% traffic"

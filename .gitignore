@@ -1,0 +1,33 @@
+# Dataset — too large for git, managed via Vertex AI Datasets
+dataset/generated/
+dataset/raw_sources/
+
+# Model weights — stored in Cloud Storage / Vertex AI Model Registry
+training/outputs/
+serving/model_best.pth
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Docker
+serving/__pycache__/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Terraform (if any local state)
+.terraform/
+*.tfstate
+*.tfstate.backup
+*.tfvars
