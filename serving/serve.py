@@ -30,6 +30,8 @@ logger = logging.getLogger("mrc")
 logger.setLevel(logging.INFO)
 
 # JSON formatter for structured logging (Cloud Logging parses this automatically)
+
+
 class JSONFormatter(logging.Formatter):
     def format(self, record):
         log_entry = {
@@ -41,6 +43,7 @@ class JSONFormatter(logging.Formatter):
         if hasattr(record, "extra_data"):
             log_entry.update(record.extra_data)
         return json.dumps(log_entry)
+
 
 handler = logging.StreamHandler()
 handler.setFormatter(JSONFormatter())
@@ -282,7 +285,9 @@ def save_edge_cases(result: dict, pages: list, file_name: str):
                 if not isinstance(img, Image.Image):
                     continue
 
-                img_name = f"{timestamp}_{Path(file_name).stem}_page{page_num}_pred-{predicted}_conf-{confidence:.2f}.png"
+                stem = Path(file_name).stem
+                img_name = (f"{timestamp}_{stem}_page{page_num}"
+                            f"_pred-{predicted}_conf-{confidence:.2f}.png")
                 img_path = f"{REVIEW_QUEUE_DIR}/pending/{img_name}"
                 img.save(img_path, "PNG")
 

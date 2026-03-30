@@ -152,7 +152,9 @@ def upload_model_to_gcs(local_path: str, run_name: str):
 
     except Exception as e:
         print(f"WARNING: Failed to upload model to Cloud Storage: {e}")
-        print("Upload manually: gcloud storage cp training/outputs/model_best.pth gs://accessorflow-ml-artifacts/models/latest/model_best.pth")
+        print("Upload manually: gcloud storage cp training/outputs/"
+              "model_best.pth gs://accessorflow-ml-artifacts/"
+              "models/latest/model_best.pth")
 
 
 # =============================================================================
