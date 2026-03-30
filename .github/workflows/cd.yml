@@ -1,17 +1,9 @@
 name: MRC CD Pipeline
 
-# Manual trigger only — deploy when ready, not on every push
+# Auto-deploy: test branch → staging, main branch → production
 on:
-  workflow_dispatch:
-    inputs:
-      deploy_target:
-        description: "Deploy to staging or production"
-        required: true
-        default: "staging"
-        type: choice
-        options:
-          - staging
-          - production
+  push:
+    branches: [test, main]
 
 env:
   GCP_PROJECT_ID: accessorflow
@@ -23,14 +15,12 @@ env:
 
 jobs:
   # ──────────────────────────────────────────────
-  # Job 1: Deploy to Staging
+  # Deploy to Staging (on push to test branch)
   # ──────────────────────────────────────────────
   deploy-staging:
     name: Deploy to Staging
     runs-on: ubuntu-latest
-    outputs:
-      model_id: ${{ steps.upload.outputs.model_id }}
-      deployed_model_id: ${{ steps.deploy.outputs.deployed_model_id }}
+    if: github.ref == 'refs/heads/test'
     steps:
       - name: Authenticate to GCP
         uses: google-github-actions/auth@v2
@@ -45,7 +35,7 @@ jobs:
         run: |
           RESULT=$(gcloud ai models upload \
             --region=${{ env.GCP_REGION }} \
-            --display-name=mrc-${{ github.sha }} \
+            --display-name=mrc-staging-${{ github.sha }} \
             --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
             --container-health-route=/health \
             --container-predict-route=/predict \
@@ -57,12 +47,11 @@ jobs:
           echo "Model ID: $MODEL_ID"
 
       - name: Deploy to staging endpoint
-        id: deploy
         run: |
           gcloud ai endpoints deploy-model ${{ env.STAGING_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
             --model=${{ steps.upload.outputs.model_id }} \
-            --display-name=mrc-${{ github.sha }} \
+            --display-name=mrc-staging-${{ github.sha }} \
             --machine-type=n1-standard-2 \
             --min-replica-count=1 \
             --max-replica-count=1 \
@@ -74,7 +63,6 @@ jobs:
           TOKEN=$(gcloud auth print-access-token)
           ENDPOINT_URL="https://${{ env.GCP_REGION }}-aiplatform.googleapis.com/v1/projects/${{ env.GCP_PROJECT_ID }}/locations/${{ env.GCP_REGION }}/endpoints/${{ env.STAGING_ENDPOINT }}:rawPredict"
 
-          # Health check — verify endpoint is responding
           RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" \
             -H "Authorization: Bearer $TOKEN" \
             -H "Content-Type: application/json" \
@@ -88,30 +76,20 @@ jobs:
             exit 1
           fi
 
-      - name: Undeploy from staging (cleanup)
-        if: always()
+      - name: Notify staging deployment
         run: |
-          # Get deployed model ID and undeploy
-          DEPLOYED_ID=$(gcloud ai endpoints describe ${{ env.STAGING_ENDPOINT }} \
-            --region=${{ env.GCP_REGION }} \
-            --project=${{ env.GCP_PROJECT_ID }} \
-            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
-          if [ -n "$DEPLOYED_ID" ]; then
-            gcloud ai endpoints undeploy-model ${{ env.STAGING_ENDPOINT }} \
-              --region=${{ env.GCP_REGION }} \
-              --deployed-model-id=$DEPLOYED_ID \
-              --project=${{ env.GCP_PROJECT_ID }} || true
-          fi
+          echo "Staging deployment complete"
+          echo "Model: ${{ steps.upload.outputs.model_id }}"
+          echo "Endpoint: ${{ env.STAGING_ENDPOINT }}"
+          echo "Next: Merge test → main to deploy to production"
 
   # ──────────────────────────────────────────────
-  # Job 2: Deploy to Production (manual approval)
+  # Deploy to Production (on push to main branch)
   # ──────────────────────────────────────────────
   deploy-production:
     name: Deploy to Production
     runs-on: ubuntu-latest
-    needs: [deploy-staging]
-    if: github.event_name == 'workflow_dispatch' && github.event.inputs.deploy_target == 'production'
-    environment: production  # Requires manual approval in GitHub Settings
+    if: github.ref == 'refs/heads/main'
     steps:
       - name: Authenticate to GCP
         uses: google-github-actions/auth@v2
@@ -121,22 +99,38 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
 
+      - name: Upload model to Vertex AI Model Registry
+        id: upload
+        run: |
+          RESULT=$(gcloud ai models upload \
+            --region=${{ env.GCP_REGION }} \
+            --display-name=mrc-production-${{ github.sha }} \
+            --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            --container-health-route=/health \
+            --container-predict-route=/predict \
+            --container-ports=8080 \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(model)" 2>&1)
+          MODEL_ID=$(echo $RESULT | grep -oP 'models/\K[0-9]+')
+          echo "model_id=$MODEL_ID" >> $GITHUB_OUTPUT
+          echo "Model ID: $MODEL_ID"
+
       - name: Deploy to production endpoint (canary 10%)
         run: |
           echo "Deploying to production with canary traffic split..."
           gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
-            --model=${{ needs.deploy-staging.outputs.model_id }} \
-            --display-name=mrc-${{ github.sha }} \
+            --model=${{ steps.upload.outputs.model_id }} \
+            --display-name=mrc-production-${{ github.sha }} \
             --machine-type=n1-standard-2 \
             --min-replica-count=1 \
             --max-replica-count=2 \
             --traffic-split=0=10 \
             --project=${{ env.GCP_PROJECT_ID }}
 
-      - name: Notify deployment
+      - name: Notify production deployment
         run: |
           echo "Production deployment complete (canary 10%)"
-          echo "Model: ${{ needs.deploy-staging.outputs.model_id }}"
+          echo "Model: ${{ steps.upload.outputs.model_id }}"
           echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
           echo "Next: Monitor metrics, then promote to 100% traffic"

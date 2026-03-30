@@ -1,11 +1,11 @@
 name: MRC CI Pipeline
 
-# Trigger on push to any branch and pull requests to main
+# Trigger on push to any branch and PRs to test/main
 on:
   push:
     branches: ["*"]
   pull_request:
-    branches: [main]
+    branches: [test, main]
 
 env:
   GCP_PROJECT_ID: accessorflow
@@ -116,13 +116,13 @@ jobs:
           severity: "CRITICAL,HIGH"
 
   # ──────────────────────────────────────────────
-  # Job 4: Push to Artifact Registry (only on main)
+  # Job 4: Push to Artifact Registry (test or main only)
   # ──────────────────────────────────────────────
   push-image:
     name: Push to Artifact Registry
     runs-on: ubuntu-latest
     needs: [docker-build-scan]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/test' || github.ref == 'refs/heads/main'
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
