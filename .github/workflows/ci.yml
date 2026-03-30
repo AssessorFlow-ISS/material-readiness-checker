@@ -97,7 +97,7 @@ jobs:
 
       - name: Download model weights from Cloud Storage
         run: |
-          gsutil cp gs://accessorflow-ml-artifacts/models/latest/model_best.pth serving/model_best.pth
+          gcloud storage cp gs://accessorflow-ml-artifacts/models/latest/model_best.pth serving/model_best.pth
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -134,7 +134,7 @@ jobs:
 
       - name: Download model weights from Cloud Storage
         run: |
-          gsutil cp gs://accessorflow-ml-artifacts/models/latest/model_best.pth serving/model_best.pth
+          gcloud storage cp gs://accessorflow-ml-artifacts/models/latest/model_best.pth serving/model_best.pth
 
       - name: Configure Docker for Artifact Registry
         run: |
