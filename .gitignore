@@ -26,6 +26,15 @@ serving/__pycache__/
 .DS_Store
 Thumbs.db
 
+# Reference docs, slides — local only
+reference/
+slides/
+slides_explanation/
+
+# Service account keys — never commit
+*.json
+!package.json
+
 # Terraform (if any local state)
 .terraform/
 *.tfstate

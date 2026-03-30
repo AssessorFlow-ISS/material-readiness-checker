@@ -38,9 +38,6 @@ material-checker/
 ├── .github/workflows/
 │   ├── ci.yml              # CI: lint, SAST, tests, Docker build, container scan
 │   └── cd.yml              # CD: deploy to Vertex AI (staging → production)
-├── reference/              # Architecture and design docs
-├── slides/                 # Course slides (MLOps)
-└── slides_explanation/     # Slide summaries
 ```
 
 ## API
