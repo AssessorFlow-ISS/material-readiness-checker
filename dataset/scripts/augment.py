@@ -13,12 +13,10 @@ Augmentation types:
   - Brightness reduction (poor lighting)
   - Combined degradations (realistic multi-factor)
 """
-import os
 import random
 import numpy as np
 import cv2
 from pathlib import Path
-from PIL import Image
 
 
 def gaussian_blur(img: np.ndarray, intensity: str = "medium") -> np.ndarray:

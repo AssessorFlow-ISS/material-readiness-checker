@@ -2,8 +2,6 @@
 Render PDF pages to images.
 Takes PDFs from raw_sources/digital_pdfs/ and outputs page images to generated/readable/
 """
-import os
-import sys
 from pdf2image import convert_from_path
 from pathlib import Path
 

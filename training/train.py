@@ -16,7 +16,6 @@ Output:
     classification_report.txt    → precision, recall, F1
     training_config.json         → hyperparameters used (reproducibility)
 """
-import os
 import json
 import time
 from pathlib import Path
@@ -26,11 +25,11 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from torchvision import datasets, transforms, models
-import matplotlib
+import matplotlib  # noqa: E402
 matplotlib.use("Agg")  # non-interactive backend
-import matplotlib.pyplot as plt
-import numpy as np
-from sklearn.metrics import (
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from sklearn.metrics import (  # noqa: E402
     classification_report,
     confusion_matrix,
     accuracy_score,

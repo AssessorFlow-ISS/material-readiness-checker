@@ -20,12 +20,11 @@ Next step: upload to Vertex AI Datasets
 import sys
 from pathlib import Path
 
-# Add scripts dir to path
 sys.path.insert(0, str(Path(__file__).parent))
 
-from render_pdfs import render_pdfs
-from collect_handwritten import collect_handwritten
-from augment import augment_dataset
+from render_pdfs import render_pdfs  # noqa: E402
+from collect_handwritten import collect_handwritten  # noqa: E402
+from augment import augment_dataset  # noqa: E402
 
 
 def count_images(directory: str) -> int:
@@ -72,7 +71,7 @@ def main():
     # Generate ~1000 unreadable images from real readable images
     # More augmented variants per source image since we have fewer source images
     target_unreadable = max(1000, readable_total)
-    aug_count = augment_dataset(readable_dir, unreadable_dir, target_count=target_unreadable)
+    augment_dataset(readable_dir, unreadable_dir, target_count=target_unreadable)
     print()
 
     # Summary

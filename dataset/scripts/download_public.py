@@ -8,10 +8,7 @@ Sources:
 Note: Full datasets are huge. We download small representative samples.
 For larger datasets, manual download from the official sources is recommended.
 """
-import os
 import requests
-import zipfile
-import tarfile
 from pathlib import Path
 
 
@@ -45,7 +42,7 @@ def generate_placeholder_documents(output_dir: str, count: int = 50):
     These simulate clean scanned documents with text-like patterns.
     Used when public datasets can't be downloaded automatically.
     """
-    from PIL import Image, ImageDraw, ImageFont
+    from PIL import Image, ImageDraw
     import random
 
     output_path = Path(output_dir)

@@ -3,7 +3,6 @@ Collect handwritten photo sources.
 Copies phone photos from raw_sources/handwritten_photos/ to generated/readable/
 with consistent naming.
 """
-import shutil
 from pathlib import Path
 from PIL import Image
 
@@ -25,7 +24,7 @@ def collect_handwritten(input_dir: str, output_dir: str):
     if not files:
         print(f"No image files found in {input_dir}")
         print(f"  Supported formats: {SUPPORTED_EXTENSIONS}")
-        print(f"  Drop your phone photos of handwritten notes here.")
+        print("  Drop your phone photos of handwritten notes here.")
         return 0
 
     count = 0
