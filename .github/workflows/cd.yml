@@ -1,9 +1,7 @@
 name: MRC CD Pipeline
 
-# Trigger on push to main (after CI passes) or manual dispatch
+# Manual trigger only — deploy when ready, not on every push
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       deploy_target:
