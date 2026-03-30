@@ -21,6 +21,11 @@ jobs:
     name: Deploy to Staging
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/test'
+    # Wait for CI to finish pushing the image first
+    needs: []
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: true
     steps:
       - name: Authenticate to GCP
         uses: google-github-actions/auth@v2
@@ -33,21 +38,23 @@ jobs:
       - name: Upload model to Vertex AI Model Registry
         id: upload
         run: |
-          RESULT=$(gcloud ai models upload \
+          echo "Uploading model with image: ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest"
+          gcloud ai models upload \
             --region=${{ env.GCP_REGION }} \
             --display-name=mrc-staging-${{ github.sha }} \
-            --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest \
             --container-health-route=/health \
             --container-predict-route=/predict \
             --container-ports=8080 \
             --project=${{ env.GCP_PROJECT_ID }} \
-            --format="value(model)" 2>&1)
-          MODEL_ID=$(echo $RESULT | grep -oP 'models/\K[0-9]+')
+            --format="json" | tee /tmp/upload_result.json
+          MODEL_ID=$(cat /tmp/upload_result.json | python3 -c "import sys,json; print(json.load(sys.stdin)['model'].split('/')[-1])")
           echo "model_id=$MODEL_ID" >> $GITHUB_OUTPUT
           echo "Model ID: $MODEL_ID"
 
       - name: Deploy to staging endpoint
         run: |
+          echo "Deploying model ${{ steps.upload.outputs.model_id }} to staging..."
           gcloud ai endpoints deploy-model ${{ env.STAGING_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
             --model=${{ steps.upload.outputs.model_id }} \
@@ -102,22 +109,23 @@ jobs:
       - name: Upload model to Vertex AI Model Registry
         id: upload
         run: |
-          RESULT=$(gcloud ai models upload \
+          echo "Uploading model with image: ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest"
+          gcloud ai models upload \
             --region=${{ env.GCP_REGION }} \
             --display-name=mrc-production-${{ github.sha }} \
-            --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            --container-image-uri=${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest \
             --container-health-route=/health \
             --container-predict-route=/predict \
             --container-ports=8080 \
             --project=${{ env.GCP_PROJECT_ID }} \
-            --format="value(model)" 2>&1)
-          MODEL_ID=$(echo $RESULT | grep -oP 'models/\K[0-9]+')
+            --format="json" | tee /tmp/upload_result.json
+          MODEL_ID=$(cat /tmp/upload_result.json | python3 -c "import sys,json; print(json.load(sys.stdin)['model'].split('/')[-1])")
           echo "model_id=$MODEL_ID" >> $GITHUB_OUTPUT
           echo "Model ID: $MODEL_ID"
 
       - name: Deploy to production endpoint (canary 10%)
         run: |
-          echo "Deploying to production with canary traffic split..."
+          echo "Deploying model ${{ steps.upload.outputs.model_id }} to production (canary 10%)..."
           gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
             --model=${{ steps.upload.outputs.model_id }} \
