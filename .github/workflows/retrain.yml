@@ -1,9 +1,8 @@
 name: MRC Retrain — KFP Pipeline
 
-# Runs monthly on 1st at 2am SGT (6pm UTC prev day) + manual trigger + drift trigger
+# Monthly retrain handled by Vertex AI Pipeline Schedule
+# This workflow handles: manual trigger + drift trigger only
 on:
-  schedule:
-    - cron: "0 18 1 * *"  # 1st of each month, 2am SGT = 6pm UTC prev day
   workflow_dispatch:
     inputs:
       epochs:

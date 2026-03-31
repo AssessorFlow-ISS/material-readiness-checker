@@ -170,9 +170,24 @@ prediction_metrics = {
 }
 PREDICTIONS_LOG_MAX = 1000  # keep last 1000 predictions
 
-# Active learning — save low-confidence images for human review
-REVIEW_QUEUE_DIR = os.environ.get("REVIEW_QUEUE_DIR", "/tmp/mrc_review_queue")
+# Active learning — save low-confidence images to Cloud Storage for human review
+GCS_REVIEW_BUCKET = os.environ.get("GCS_REVIEW_BUCKET", "accessorflow-ml-artifacts")
+GCS_REVIEW_PREFIX = os.environ.get("GCS_REVIEW_PREFIX", "review_queue")
 CONFIDENCE_REVIEW_THRESHOLD = 0.8  # save images with confidence below this
+
+# GCS client (lazy init)
+_gcs_client = None
+
+
+def get_gcs_client():
+    global _gcs_client
+    if _gcs_client is None:
+        try:
+            from google.cloud import storage
+            _gcs_client = storage.Client()
+        except Exception as e:
+            logger.warning(f"Could not init GCS client: {e}")
+    return _gcs_client
 
 
 def log_prediction(result: dict):
@@ -266,45 +281,58 @@ async def recent_predictions():
 
 
 # =============================================================================
-# ACTIVE LEARNING — save edge cases for human review
+# ACTIVE LEARNING — save edge cases to Cloud Storage for human review
 # =============================================================================
 def save_edge_cases(result: dict, pages: list, file_name: str):
-    """Save low-confidence page images to review queue for human labeling."""
+    """Save low-confidence page images to Cloud Storage."""
     try:
-        os.makedirs(f"{REVIEW_QUEUE_DIR}/pending", exist_ok=True)
+        client = get_gcs_client()
+        if client is None:
+            return
+
+        bucket = client.bucket(GCS_REVIEW_BUCKET)
 
         for page_result in result.get("page_results", []):
             if page_result["confidence"] < CONFIDENCE_REVIEW_THRESHOLD:
                 page_num = page_result["page"]
                 confidence = page_result["confidence"]
-                predicted = "readable" if page_result["readiness"] else "unreadable"
+                predicted = ("readable" if page_result["readiness"]
+                             else "unreadable")
                 timestamp = int(time.time())
 
-                # Save the image
                 img = pages[page_num - 1]
                 if not isinstance(img, Image.Image):
                     continue
 
                 stem = Path(file_name).stem
-                img_name = (f"{timestamp}_{stem}_page{page_num}"
-                            f"_pred-{predicted}_conf-{confidence:.2f}.png")
-                img_path = f"{REVIEW_QUEUE_DIR}/pending/{img_name}"
-                img.save(img_path, "PNG")
+                base_name = (f"{timestamp}_{stem}_page{page_num}"
+                             f"_pred-{predicted}_conf-{confidence:.2f}")
 
-                # Save metadata
+                # Upload image to GCS
+                img_buffer = io.BytesIO()
+                img.save(img_buffer, format="PNG")
+                img_buffer.seek(0)
+                gcs_img = f"{GCS_REVIEW_PREFIX}/pending/{base_name}.png"
+                bucket.blob(gcs_img).upload_from_file(
+                    img_buffer, content_type="image/png"
+                )
+
+                # Upload metadata to GCS
                 meta = {
                     "file_name": file_name,
                     "page": page_num,
                     "predicted_label": predicted,
                     "confidence": confidence,
                     "timestamp": timestamp,
-                    "image_path": img_path,
+                    "gcs_path": f"gs://{GCS_REVIEW_BUCKET}/{gcs_img}",
                     "reviewed": False,
                     "human_label": None,
                 }
-                meta_path = img_path.replace(".png", ".json")
-                with open(meta_path, "w") as f:
-                    json.dump(meta, f, indent=2)
+                gcs_meta = f"{GCS_REVIEW_PREFIX}/pending/{base_name}.json"
+                bucket.blob(gcs_meta).upload_from_string(
+                    json.dumps(meta, indent=2),
+                    content_type="application/json",
+                )
 
                 logger.info("edge_case_saved", extra={"extra_data": {
                     "type": "active_learning",
@@ -312,6 +340,7 @@ def save_edge_cases(result: dict, pages: list, file_name: str):
                     "page": page_num,
                     "predicted": predicted,
                     "confidence": confidence,
+                    "gcs_path": gcs_img,
                 }})
 
     except Exception as e:
@@ -320,20 +349,28 @@ def save_edge_cases(result: dict, pages: list, file_name: str):
 
 @app.get("/review/pending")
 async def review_pending():
-    """List pending edge cases awaiting human review."""
-    pending_dir = f"{REVIEW_QUEUE_DIR}/pending"
-    if not os.path.exists(pending_dir):
-        return {"pending": [], "count": 0}
+    """List pending edge cases from Cloud Storage."""
+    try:
+        client = get_gcs_client()
+        if client is None:
+            return {"pending": [], "count": 0}
 
-    items = []
-    for f in sorted(os.listdir(pending_dir)):
-        if f.endswith(".json"):
-            with open(f"{pending_dir}/{f}") as fh:
-                meta = json.load(fh)
+        bucket = client.bucket(GCS_REVIEW_BUCKET)
+        prefix = f"{GCS_REVIEW_PREFIX}/pending/"
+        blobs = bucket.list_blobs(prefix=prefix)
+
+        items = []
+        for blob in blobs:
+            if blob.name.endswith(".json"):
+                meta = json.loads(blob.download_as_text())
                 if not meta.get("reviewed"):
+                    meta["blob_name"] = blob.name
                     items.append(meta)
 
-    return {"pending": items, "count": len(items)}
+        return {"pending": items, "count": len(items)}
+    except Exception as e:
+        logger.warning(f"Failed to list pending: {e}")
+        return {"pending": [], "count": 0, "error": str(e)}
 
 
 @app.post("/review/label")
@@ -342,85 +379,115 @@ async def review_label(image_name: str, human_label: str):
     Human labels an edge case.
 
     Args:
-        image_name: filename from the pending queue (without extension)
+        image_name: base filename (without extension)
         human_label: 'readable' or 'unreadable'
     """
     if human_label not in ("readable", "unreadable"):
-        raise HTTPException(status_code=400, detail="human_label must be 'readable' or 'unreadable'")
+        raise HTTPException(
+            status_code=400,
+            detail="human_label must be 'readable' or 'unreadable'",
+        )
 
-    meta_path = f"{REVIEW_QUEUE_DIR}/pending/{image_name}.json"
-    img_path = f"{REVIEW_QUEUE_DIR}/pending/{image_name}.png"
+    try:
+        client = get_gcs_client()
+        if client is None:
+            raise HTTPException(
+                status_code=503, detail="GCS not available"
+            )
 
-    if not os.path.exists(meta_path):
-        raise HTTPException(status_code=404, detail=f"Edge case not found: {image_name}")
+        bucket = client.bucket(GCS_REVIEW_BUCKET)
+        pending_meta = f"{GCS_REVIEW_PREFIX}/pending/{image_name}.json"
+        pending_img = f"{GCS_REVIEW_PREFIX}/pending/{image_name}.png"
 
-    # Update metadata
-    with open(meta_path) as f:
-        meta = json.load(f)
+        meta_blob = bucket.blob(pending_meta)
+        if not meta_blob.exists():
+            raise HTTPException(
+                status_code=404,
+                detail=f"Edge case not found: {image_name}",
+            )
 
-    meta["reviewed"] = True
-    meta["human_label"] = human_label
+        # Read metadata
+        meta = json.loads(meta_blob.download_as_text())
+        meta["reviewed"] = True
+        meta["human_label"] = human_label
 
-    # Move to labeled folder
-    labeled_dir = f"{REVIEW_QUEUE_DIR}/labeled/{human_label}"
-    os.makedirs(labeled_dir, exist_ok=True)
+        # Copy to labeled folder
+        labeled_img = (f"{GCS_REVIEW_PREFIX}/labeled/"
+                       f"{human_label}/{image_name}.png")
+        labeled_meta = (f"{GCS_REVIEW_PREFIX}/labeled/"
+                        f"{human_label}/{image_name}.json")
 
-    import shutil
-    new_img_path = f"{labeled_dir}/{image_name}.png"
-    new_meta_path = f"{labeled_dir}/{image_name}.json"
+        # Copy image
+        img_blob = bucket.blob(pending_img)
+        if img_blob.exists():
+            bucket.copy_blob(img_blob, bucket, labeled_img)
+            img_blob.delete()
 
-    if os.path.exists(img_path):
-        shutil.move(img_path, new_img_path)
-    shutil.move(meta_path, new_meta_path)
+        # Save updated metadata and delete pending
+        meta["gcs_path"] = f"gs://{GCS_REVIEW_BUCKET}/{labeled_img}"
+        bucket.blob(labeled_meta).upload_from_string(
+            json.dumps(meta, indent=2),
+            content_type="application/json",
+        )
+        meta_blob.delete()
 
-    meta["image_path"] = new_img_path
-    with open(new_meta_path, "w") as f:
-        json.dump(meta, f, indent=2)
+        logger.info("edge_case_labeled", extra={"extra_data": {
+            "type": "active_learning",
+            "image_name": image_name,
+            "predicted_label": meta["predicted_label"],
+            "human_label": human_label,
+            "was_correct": meta["predicted_label"] == human_label,
+        }})
 
-    logger.info("edge_case_labeled", extra={"extra_data": {
-        "type": "active_learning",
-        "image_name": image_name,
-        "predicted_label": meta["predicted_label"],
-        "human_label": human_label,
-        "was_correct": meta["predicted_label"] == human_label,
-    }})
+        return {
+            "status": "labeled",
+            "image_name": image_name,
+            "predicted_label": meta["predicted_label"],
+            "human_label": human_label,
+            "was_correct": meta["predicted_label"] == human_label,
+        }
 
-    return {
-        "status": "labeled",
-        "image_name": image_name,
-        "predicted_label": meta["predicted_label"],
-        "human_label": human_label,
-        "was_correct": meta["predicted_label"] == human_label,
-    }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.get("/review/stats")
 async def review_stats():
-    """Stats on reviewed edge cases."""
-    labeled_dir = f"{REVIEW_QUEUE_DIR}/labeled"
-    if not os.path.exists(labeled_dir):
-        return {"total_reviewed": 0, "correct": 0, "incorrect": 0}
+    """Stats on reviewed edge cases in Cloud Storage."""
+    try:
+        client = get_gcs_client()
+        if client is None:
+            return {"total_reviewed": 0, "correct": 0, "incorrect": 0}
 
-    total = 0
-    correct = 0
-    for label in ["readable", "unreadable"]:
-        label_dir = f"{labeled_dir}/{label}"
-        if not os.path.exists(label_dir):
-            continue
-        for f in os.listdir(label_dir):
-            if f.endswith(".json"):
-                with open(f"{label_dir}/{f}") as fh:
-                    meta = json.load(fh)
+        bucket = client.bucket(GCS_REVIEW_BUCKET)
+        total = 0
+        correct = 0
+
+        for label in ["readable", "unreadable"]:
+            prefix = f"{GCS_REVIEW_PREFIX}/labeled/{label}/"
+            blobs = bucket.list_blobs(prefix=prefix)
+            for blob in blobs:
+                if blob.name.endswith(".json"):
+                    meta = json.loads(blob.download_as_text())
                     total += 1
-                    if meta.get("predicted_label") == meta.get("human_label"):
+                    if meta.get("predicted_label") == meta.get(
+                        "human_label"
+                    ):
                         correct += 1
 
-    return {
-        "total_reviewed": total,
-        "correct": correct,
-        "incorrect": total - correct,
-        "accuracy_on_edge_cases": round(correct / total, 4) if total > 0 else 0,
-    }
+        return {
+            "total_reviewed": total,
+            "correct": correct,
+            "incorrect": total - correct,
+            "accuracy_on_edge_cases": (
+                round(correct / total, 4) if total > 0 else 0
+            ),
+        }
+    except Exception as e:
+        logger.warning(f"Failed to get review stats: {e}")
+        return {"total_reviewed": 0, "error": str(e)}
 
 
 @app.post("/predict")
