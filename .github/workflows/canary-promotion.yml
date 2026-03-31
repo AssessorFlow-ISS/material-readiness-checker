@@ -1,0 +1,89 @@
+name: MRC Canary Promotion
+
+# Runs daily at 2am SGT (6pm UTC) — after monitoring.yml (midnight SGT)
+# Also manual trigger with dry-run option
+on:
+  schedule:
+    - cron: "0 18 * * *"  # 2am SGT = 6pm UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run — check only, don't promote or rollback"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+env:
+  GCP_PROJECT_ID: aflow-491809
+  GCP_REGION: asia-southeast1
+  PRODUCTION_ENDPOINT: mrc-endpoint-production
+
+jobs:
+  canary-check:
+    name: Canary Health Check & Promotion
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          pip install google-cloud-aiplatform google-cloud-logging
+
+      - name: Authenticate to GCP
+        uses: google-github-actions/auth@v2
+        with:
+          credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Set up gcloud
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Check if production endpoint has deployed models
+        id: check_endpoint
+        run: |
+          MODEL_COUNT=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels.len())" 2>/dev/null || echo "0")
+          echo "Deployed models: $MODEL_COUNT"
+          if [ "$MODEL_COUNT" -lt "2" ]; then
+            echo "No canary split detected (need 2 models, found $MODEL_COUNT). Skipping."
+            echo "has_canary=false" >> $GITHUB_OUTPUT
+          else
+            echo "Canary split detected ($MODEL_COUNT models)."
+            echo "has_canary=true" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Run canary promotion check
+        if: steps.check_endpoint.outputs.has_canary == 'true'
+        id: canary
+        run: |
+          DRY_RUN_FLAG=""
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            DRY_RUN_FLAG="--dry-run"
+          fi
+
+          python3 monitoring/canary_promotion.py \
+            --project ${{ env.GCP_PROJECT_ID }} \
+            --region ${{ env.GCP_REGION }} \
+            --endpoint ${{ env.PRODUCTION_ENDPOINT }} \
+            --hours 24 \
+            $DRY_RUN_FLAG
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "=== Canary Promotion Summary ==="
+          echo "Project: ${{ env.GCP_PROJECT_ID }}"
+          echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
+          echo "Has canary: ${{ steps.check_endpoint.outputs.has_canary }}"
+          echo "Dry run: ${{ github.event.inputs.dry_run || 'false' }}"
+          echo "Status: completed"

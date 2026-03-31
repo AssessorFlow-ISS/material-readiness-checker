@@ -9,8 +9,8 @@ on:
 env:
   GCP_PROJECT_ID: aflow-491809
   GCP_REGION: asia-southeast1
-  STAGING_ENDPOINT: mrc-endpoint-staging
   PRODUCTION_ENDPOINT: mrc-endpoint-production
+  DATA_BUCKET: accessorflow-ml-artifacts
 
 jobs:
   drift-detection:
@@ -26,7 +26,8 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install requests
+        run: |
+          pip install requests google-cloud-logging
 
       - name: Authenticate to GCP
         uses: google-github-actions/auth@v2
@@ -51,56 +52,33 @@ jobs:
             echo "has_model=true" >> $GITHUB_OUTPUT
           fi
 
-      - name: Get production endpoint URL
-        if: steps.check_endpoint.outputs.has_model == 'true'
-        id: endpoint_url
-        run: |
-          TOKEN=$(gcloud auth print-access-token)
-          ENDPOINT_URL="https://${{ env.GCP_REGION }}-aiplatform.googleapis.com/v1/projects/${{ env.GCP_PROJECT_ID }}/locations/${{ env.GCP_REGION }}/endpoints/${{ env.PRODUCTION_ENDPOINT }}:rawPredict"
-          echo "url=$ENDPOINT_URL" >> $GITHUB_OUTPUT
-          echo "token=$TOKEN" >> $GITHUB_OUTPUT
-
-      - name: Run drift detection
+      - name: Run drift detection via Cloud Logging
         if: steps.check_endpoint.outputs.has_model == 'true'
         id: drift
         run: |
-          python3 -c "
-          import requests, json, sys
+          python3 monitoring/drift_detection.py \
+            --cloud-logging \
+            --project ${{ env.GCP_PROJECT_ID }} \
+            --hours 24
+        # Exit code 1 from drift_detection.py means drift detected
+        continue-on-error: true
 
-          url = '${{ steps.endpoint_url.outputs.url }}'
-          token = '${{ steps.endpoint_url.outputs.token }}'
-
-          # Fetch metrics from the serving endpoint
-          headers = {'Authorization': f'Bearer {token}'}
-          try:
-              # Try to get metrics via rawPredict (our custom /metrics endpoint)
-              resp = requests.get(url.replace(':rawPredict', ':rawPredict'),
-                                  headers=headers, timeout=30)
-              # If endpoint doesn't support GET on rawPredict, check health
-              print('Endpoint is reachable')
-          except Exception as e:
-              print(f'Could not reach endpoint: {e}')
-              sys.exit(0)
-
-          # Run drift checks based on baselines
-          baselines = {
-              'expected_readable_ratio': 0.50,
-              'expected_avg_confidence': 0.90,
-              'max_low_confidence_rate': 0.05,
-              'readable_ratio_drift_threshold': 0.15,
-              'confidence_drift_threshold': 0.10,
-          }
-
-          print('Drift detection completed.')
-          print('Note: Full drift analysis requires accumulated prediction data.')
-          print('Endpoint is healthy and responding.')
-          "
+      - name: Set drift detected flag
+        id: drift_result
+        run: |
+          if [ "${{ steps.drift.outcome }}" = "failure" ]; then
+            echo "drift_detected=true" >> $GITHUB_OUTPUT
+            echo "Drift was detected by drift_detection.py"
+          else
+            echo "drift_detected=false" >> $GITHUB_OUTPUT
+            echo "No drift detected"
+          fi
 
       - name: Check edge case count
         id: edge_cases
         run: |
           MIN_EDGE_CASES=50
-          COUNT=$(gcloud storage ls "gs://accessorflow-ml-artifacts/review_queue/labeled/**" 2>/dev/null | grep -c ".png" || echo "0")
+          COUNT=$(gcloud storage ls "gs://${{ env.DATA_BUCKET }}/review_queue/labeled/**" 2>/dev/null | grep -c ".png" || echo "0")
           echo "Labeled edge cases: $COUNT (threshold: $MIN_EDGE_CASES)"
           if [ "$COUNT" -ge "$MIN_EDGE_CASES" ]; then
             echo "enough=true" >> $GITHUB_OUTPUT
@@ -109,10 +87,10 @@ jobs:
           fi
 
       - name: Trigger retrain if drift OR enough edge cases
-        if: steps.drift.outputs.drift_detected == 'true' || steps.edge_cases.outputs.enough == 'true'
+        if: steps.drift_result.outputs.drift_detected == 'true' || steps.edge_cases.outputs.enough == 'true'
         run: |
           REASON=""
-          if [ "${{ steps.drift.outputs.drift_detected }}" = "true" ]; then
+          if [ "${{ steps.drift_result.outputs.drift_detected }}" = "true" ]; then
             REASON="drift-detected"
           fi
           if [ "${{ steps.edge_cases.outputs.enough }}" = "true" ]; then
@@ -133,4 +111,6 @@ jobs:
           echo "Project: ${{ env.GCP_PROJECT_ID }}"
           echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
           echo "Has deployed model: ${{ steps.check_endpoint.outputs.has_model }}"
+          echo "Drift detected: ${{ steps.drift_result.outputs.drift_detected }}"
+          echo "Edge cases enough: ${{ steps.edge_cases.outputs.enough }}"
           echo "Status: completed"

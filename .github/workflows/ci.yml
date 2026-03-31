@@ -36,16 +36,16 @@ jobs:
 
       - name: Lint with flake8
         run: |
-          flake8 training/ serving/ dataset/scripts/ \
+          flake8 training/ serving/ dataset/scripts/ monitoring/ pipeline/ \
             --max-line-length=120 \
             --exclude=__pycache__
 
       - name: SAST scan with Bandit
         run: |
-          bandit -r training/ serving/ dataset/scripts/ \
+          bandit -r training/ serving/ dataset/scripts/ monitoring/ pipeline/ \
             -f json -o bandit-report.json \
             --severity-level medium || true
-          bandit -r training/ serving/ dataset/scripts/ \
+          bandit -r training/ serving/ dataset/scripts/ monitoring/ pipeline/ \
             --severity-level high
 
       - name: Upload Bandit report
@@ -82,6 +82,7 @@ jobs:
 
   # ──────────────────────────────────────────────
   # Job 3: Docker Build & Container Scan
+  # Builds image, scans with Trivy, saves as artifact for Job 4
   # ──────────────────────────────────────────────
   docker-build-scan:
     name: Docker Build & Scan
@@ -107,6 +108,7 @@ jobs:
       - name: Build Docker image
         run: |
           docker build -t ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            -t ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest \
             ./serving
 
       - name: Scan container with Trivy
@@ -117,8 +119,22 @@ jobs:
           exit-code: "0"
           severity: "CRITICAL,HIGH"
 
+      - name: Save Docker image as artifact
+        run: |
+          docker save ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
+            ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest \
+            -o /tmp/mrc-image.tar
+
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mrc-docker-image
+          path: /tmp/mrc-image.tar
+          retention-days: 1
+
   # ──────────────────────────────────────────────
   # Job 4: Push to Artifact Registry (test or main only)
+  # Reuses the image built and scanned in Job 3
   # ──────────────────────────────────────────────
   push-image:
     name: Push to Artifact Registry
@@ -126,26 +142,23 @@ jobs:
     needs: [docker-build-scan]
     if: github.ref == 'refs/heads/test' || github.ref == 'refs/heads/main'
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
       - name: Authenticate to GCP
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
 
-      - name: Download model weights from Cloud Storage
-        run: |
-          gcloud storage cp gs://${{ env.DATA_BUCKET }}/models/latest/model_best.pth serving/model_best.pth
-
       - name: Configure Docker for Artifact Registry
         run: |
           gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
 
-      - name: Build and push Docker image
+      - name: Download Docker image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: mrc-docker-image
+          path: /tmp
+
+      - name: Load and push Docker image
         run: |
-          docker build -t ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
-            -t ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest \
-            ./serving
+          docker load -i /tmp/mrc-image.tar
           docker push ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           docker push ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest
