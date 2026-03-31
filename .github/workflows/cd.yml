@@ -154,6 +154,7 @@ jobs:
 
       - name: Deploy to production endpoint
         run: |
+          # Check if there's already a model deployed (for canary split)
           EXISTING=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
             --project=${{ env.GCP_PROJECT_ID }} \
