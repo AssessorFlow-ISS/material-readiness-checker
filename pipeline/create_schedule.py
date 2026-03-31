@@ -19,7 +19,6 @@ from pipeline.mrc_pipeline import (  # noqa: E402
     PIPELINE_PROJECT,
     GCP_REGION,
     GCS_BUCKET,
-    EXPERIMENT_NAME,
 )
 
 CRON = "0 18 1 * *"  # 1st of each month, 2am SGT = 6pm UTC prev day
@@ -51,7 +50,7 @@ def create_schedule():
     )
 
     # Create recurring schedule
-    schedule = job.create_schedule(
+    job.create_schedule(
         display_name=SCHEDULE_NAME,
         cron=CRON,
         max_concurrent_run_count=1,

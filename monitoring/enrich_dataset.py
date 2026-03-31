@@ -17,7 +17,6 @@ After running:
   - Retrain with: python training/train.py --experiment
 """
 import argparse
-import json
 import os
 import shutil
 from pathlib import Path
@@ -52,16 +51,16 @@ def enrich_dataset(review_dir: str, dataset_dir: str):
                     added[label] += 1
                     print(f"  Added: {dst_name} → {label}/")
 
-    print(f"\nEnrichment complete:")
+    print("\nEnrichment complete:")
     print(f"  Readable added:   {added['readable']}")
     print(f"  Unreadable added: {added['unreadable']}")
     print(f"  Total new:        {added['readable'] + added['unreadable']}")
 
     if added["readable"] + added["unreadable"] > 0:
-        print(f"\nNext steps:")
-        print(f"  1. Retrain:  python training/train.py --experiment")
-        print(f"  2. If metrics pass, model auto-uploads to Cloud Storage")
-        print(f"  3. CI/CD builds new Docker image with updated model")
+        print("\nNext steps:")
+        print("  1. Retrain:  python training/train.py --experiment")
+        print("  2. If metrics pass, model auto-uploads to Cloud Storage")
+        print("  3. CI/CD builds new Docker image with updated model")
     else:
         print("\nNo new images to add.")
 

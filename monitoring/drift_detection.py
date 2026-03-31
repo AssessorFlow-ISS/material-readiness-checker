@@ -19,7 +19,6 @@ Exit codes:
   1 = drift detected (used by monitoring.yml to trigger retrain)
 """
 import argparse
-import json
 import sys
 
 
@@ -242,7 +241,7 @@ def _empty_metrics() -> dict:
 
 def print_metrics(metrics: dict):
     """Print metrics summary."""
-    print(f"\nCurrent Metrics:")
+    print("\nCurrent Metrics:")
     print(f"  Total requests:         {metrics['total_requests']}")
     print(f"  Total pages processed:  {metrics['total_pages_processed']}")
     print(f"  Readable pages:         {metrics['total_readable_pages']}")
@@ -255,7 +254,7 @@ def print_metrics(metrics: dict):
 
 def print_alerts(alerts: list):
     """Print drift analysis results."""
-    print(f"\nDrift Analysis:")
+    print("\nDrift Analysis:")
     if not alerts:
         print("  No drift detected. Model is performing within expected parameters.")
     else:

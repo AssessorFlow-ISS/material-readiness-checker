@@ -16,24 +16,21 @@ Exit codes:
   1 = error
 """
 import argparse
-import json
 import sys
 from datetime import datetime, timezone
 
-
-# Minimum predictions on the canary before we make a decision
-MIN_PREDICTIONS = 10
-
-# Minimum hours the canary must be deployed before evaluation
-MIN_CANARY_AGE_HOURS = 6
-
-# Import drift checking logic from drift_detection
 from drift_detection import (
     check_drift,
     fetch_metrics_from_cloud_logging,
     print_metrics,
     print_alerts,
 )
+
+# Minimum predictions on the canary before we make a decision
+MIN_PREDICTIONS = 10
+
+# Minimum hours the canary must be deployed before evaluation
+MIN_CANARY_AGE_HOURS = 6
 
 
 def get_deployed_models(project: str, region: str, endpoint: str) -> list:
@@ -116,7 +113,7 @@ def undeploy_model(project: str, region: str, endpoint: str,
 def promote_canary(project: str, region: str, endpoint: str,
                    canary: dict, old: dict):
     """Promote canary to 100% by undeploying the old model."""
-    print(f"\nPROMOTING canary to 100% traffic")
+    print("\nPROMOTING canary to 100% traffic")
     print(f"  Canary: {canary['display_name']} ({canary['id']})")
     print(f"  Removing: {old['display_name']} ({old['id']})")
 
@@ -127,7 +124,7 @@ def promote_canary(project: str, region: str, endpoint: str,
 def rollback_canary(project: str, region: str, endpoint: str,
                     canary: dict, old: dict):
     """Rollback by undeploying the canary, old model gets 100%."""
-    print(f"\nROLLING BACK canary")
+    print("\nROLLING BACK canary")
     print(f"  Removing canary: {canary['display_name']} ({canary['id']})")
     print(f"  Keeping: {old['display_name']} ({old['id']})")
 

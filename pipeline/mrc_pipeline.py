@@ -245,7 +245,7 @@ def evaluate_and_compare(
 
     aiplatform.init(project=gcp_project, location=gcp_region)
 
-    print(f"New model metrics:")
+    print("New model metrics:")
     print(f"  accuracy:  {new_accuracy:.4f}")
     print(f"  precision: {new_precision:.4f}")
     print(f"  recall:    {new_recall:.4f}")
