@@ -152,18 +152,36 @@ jobs:
           echo "model_id=$MODEL_ID" >> $GITHUB_OUTPUT
           echo "Model ID: $MODEL_ID"
 
-      - name: Deploy to production endpoint (canary 10%)
+      - name: Deploy to production endpoint
         run: |
-          echo "Deploying model ${{ steps.upload.outputs.model_id }} to production (canary 10%)..."
-          gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+          # Check if there's already a model deployed (for canary split)
+          EXISTING=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
-            --model=${{ steps.upload.outputs.model_id }} \
-            --display-name=mrc-production-${{ github.sha }} \
-            --machine-type=n1-standard-2 \
-            --min-replica-count=1 \
-            --max-replica-count=2 \
-            --traffic-split=0=10 \
-            --project=${{ env.GCP_PROJECT_ID }}
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+
+          if [ -n "$EXISTING" ]; then
+            echo "Existing model found ($EXISTING). Deploying canary 10%..."
+            gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --model=${{ steps.upload.outputs.model_id }} \
+              --display-name=mrc-production-${{ github.sha }} \
+              --machine-type=n1-standard-2 \
+              --min-replica-count=1 \
+              --max-replica-count=2 \
+              --traffic-split=0=10,$EXISTING=90 \
+              --project=${{ env.GCP_PROJECT_ID }}
+          else
+            echo "No existing model. First deployment — 100% traffic."
+            gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --model=${{ steps.upload.outputs.model_id }} \
+              --display-name=mrc-production-${{ github.sha }} \
+              --machine-type=n1-standard-2 \
+              --min-replica-count=1 \
+              --max-replica-count=2 \
+              --project=${{ env.GCP_PROJECT_ID }}
+          fi
 
       - name: Notify production deployment
         run: |
