@@ -96,15 +96,34 @@ jobs:
           print('Endpoint is healthy and responding.')
           "
 
-      - name: Trigger retrain if drift detected
-        if: steps.drift.outputs.drift_detected == 'true'
+      - name: Check edge case count
+        id: edge_cases
         run: |
-          echo "Drift detected! Triggering retraining pipeline..."
+          MIN_EDGE_CASES=50
+          COUNT=$(gcloud storage ls "gs://accessorflow-ml-artifacts/review_queue/labeled/**" 2>/dev/null | grep -c ".png" || echo "0")
+          echo "Labeled edge cases: $COUNT (threshold: $MIN_EDGE_CASES)"
+          if [ "$COUNT" -ge "$MIN_EDGE_CASES" ]; then
+            echo "enough=true" >> $GITHUB_OUTPUT
+          else
+            echo "enough=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Trigger retrain if drift detected OR enough edge cases
+        if: steps.drift.outputs.drift_detected == 'true' || steps.edge_cases.outputs.enough == 'true'
+        run: |
+          REASON=""
+          if [ "${{ steps.drift.outputs.drift_detected }}" = "true" ]; then
+            REASON="drift-detected"
+          fi
+          if [ "${{ steps.edge_cases.outputs.enough }}" = "true" ]; then
+            REASON="${REASON:+$REASON + }edge-cases-ready"
+          fi
+          echo "Triggering retrain. Reason: $REASON"
           curl -s -X POST \
             -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
             -H "Accept: application/vnd.github.v3+json" \
             "https://api.github.com/repos/${{ github.repository }}/dispatches" \
-            -d '{"event_type": "drift-detected"}'
+            -d "{\"event_type\": \"drift-detected\"}"
           echo "Retrain workflow triggered."
 
       - name: Summary

@@ -49,7 +49,34 @@ jobs:
       - name: Set up gcloud
         uses: google-github-actions/setup-gcloud@v2
 
+      - name: Check retrain triggers
+        id: edge_check
+        run: |
+          TRIGGER="${{ github.event_name }}"
+          MIN_EDGE_CASES=50
+          echo "should_retrain=true" >> $GITHUB_OUTPUT
+
+          echo "Trigger: $TRIGGER"
+
+          if [ "$TRIGGER" = "repository_dispatch" ]; then
+            echo "Reason: drift detected — retraining to address model degradation"
+          elif [ "$TRIGGER" = "schedule" ]; then
+            echo "Reason: monthly scheduled retrain"
+          else
+            echo "Reason: manual trigger"
+          fi
+
+          # Check edge cases (informational — doesn't block retrain)
+          COUNT=$(gcloud storage ls "gs://${{ env.DATA_BUCKET }}/review_queue/labeled/**" 2>/dev/null | grep -c ".png" || echo "0")
+          echo "Labeled edge cases available: $COUNT"
+          if [ "$COUNT" -ge "$MIN_EDGE_CASES" ]; then
+            echo "Edge cases >= $MIN_EDGE_CASES — will be included in retraining dataset"
+          else
+            echo "Edge cases < $MIN_EDGE_CASES — retraining with existing dataset only"
+          fi
+
       - name: Set parameters
+        if: steps.edge_check.outputs.should_retrain == 'true'
         id: params
         run: |
           # Use workflow_dispatch inputs if provided, otherwise defaults
@@ -62,6 +89,7 @@ jobs:
           echo "Training with epochs=$EPOCHS, lr=$LR, run=$RUN_NAME"
 
       - name: Compile and submit KFP pipeline
+        if: steps.edge_check.outputs.should_retrain == 'true'
         run: |
           python3 -c "
           import time
@@ -107,10 +135,16 @@ jobs:
           "
 
       - name: Summary
+        if: always()
         run: |
           echo "=== Retrain Summary ==="
-          echo "Run name: ${{ steps.params.outputs.run_name }}"
-          echo "Epochs: ${{ steps.params.outputs.epochs }}"
-          echo "Learning rate: ${{ steps.params.outputs.learning_rate }}"
           echo "Trigger: ${{ github.event_name }}"
-          echo "Pipeline submitted to: ${{ env.GCP_PROJECT_ID }}"
+          echo "Should retrain: ${{ steps.edge_check.outputs.should_retrain }}"
+          if [ "${{ steps.edge_check.outputs.should_retrain }}" = "true" ]; then
+            echo "Run name: ${{ steps.params.outputs.run_name }}"
+            echo "Epochs: ${{ steps.params.outputs.epochs }}"
+            echo "Learning rate: ${{ steps.params.outputs.learning_rate }}"
+            echo "Pipeline submitted to: ${{ env.GCP_PROJECT_ID }}"
+          else
+            echo "Retrain skipped — not enough edge cases (minimum: 50)"
+          fi
