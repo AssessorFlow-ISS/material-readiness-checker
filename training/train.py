@@ -44,7 +44,7 @@ from sklearn.metrics import (  # noqa: E402
 # =============================================================================
 # VERTEX AI EXPERIMENTS — optional, enabled with --experiment flag
 # =============================================================================
-GCP_PROJECT = "accessorflow"
+GCP_PROJECT = "aflow-491809"
 GCP_LOCATION = "asia-southeast1"
 EXPERIMENT_NAME = "mrc-training"
 
@@ -128,7 +128,7 @@ def upload_model_to_gcs(local_path: str, run_name: str):
     """Upload model to Cloud Storage (versioned + latest)."""
     try:
         from google.cloud import storage
-        client = storage.Client(project=GCP_PROJECT)
+        client = storage.Client(project="accessorflow")
         bucket = client.bucket(GCS_BUCKET)
 
         print()
