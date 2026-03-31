@@ -396,9 +396,7 @@ def mrc_training_pipeline(
         learning_rate=learning_rate,
         batch_size=batch_size,
         unfrozen_layers=unfrozen_layers,
-    ).set_cpu_limit("8").set_memory_limit("16Gi").set_gpu_limit(1).add_node_selector_constraint(
-        "cloud.google.com/gke-accelerator", "NVIDIA_TESLA_T4"
-    )
+    ).set_cpu_limit("8").set_memory_limit("16Gi").set_accelerator_type("NVIDIA_TESLA_T4").set_accelerator_limit(1)
 
     # Step 3: Compare new model vs production
     compare_task = evaluate_and_compare(
