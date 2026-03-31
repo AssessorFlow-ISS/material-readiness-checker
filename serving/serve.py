@@ -336,14 +336,16 @@ def save_edge_cases(result: dict, pages: list, file_name: str):
                     content_type="application/json",
                 )
 
-                logger.info("edge_case_saved", extra={"extra_data": {
+                print(json.dumps({
+                    "severity": "INFO",
+                    "message": "edge_case_saved",
                     "type": "active_learning",
                     "file_name": file_name,
                     "page": page_num,
                     "predicted": predicted,
                     "confidence": confidence,
                     "gcs_path": gcs_img,
-                }})
+                }), file=sys.stdout, flush=True)
 
     except Exception as e:
         logger.warning(f"Failed to save edge case: {e}")
@@ -433,13 +435,15 @@ async def review_label(image_name: str, human_label: str):
         )
         meta_blob.delete()
 
-        logger.info("edge_case_labeled", extra={"extra_data": {
+        print(json.dumps({
+            "severity": "INFO",
+            "message": "edge_case_labeled",
             "type": "active_learning",
             "image_name": image_name,
             "predicted_label": meta["predicted_label"],
             "human_label": human_label,
             "was_correct": meta["predicted_label"] == human_label,
-        }})
+        }), file=sys.stdout, flush=True)
 
         return {
             "status": "labeled",
