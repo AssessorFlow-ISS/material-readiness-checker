@@ -108,7 +108,7 @@ jobs:
             echo "enough=false" >> $GITHUB_OUTPUT
           fi
 
-      - name: Trigger retrain if drift detected OR enough edge cases
+      - name: Trigger retrain if drift OR enough edge cases
         if: steps.drift.outputs.drift_detected == 'true' || steps.edge_cases.outputs.enough == 'true'
         run: |
           REASON=""

@@ -109,7 +109,7 @@ jobs:
               --project=${{ env.GCP_PROJECT_ID }} || true
             echo "Staging undeployed."
           else
-            echo "No model deployed on staging — nothing to undeploy."
+            echo "No model deployed on staging."
           fi
 
       - name: Notify staging deployment
@@ -161,7 +161,7 @@ jobs:
             --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
 
           if [ -n "$EXISTING" ]; then
-            echo "Existing model found ($EXISTING). Deploying canary 10%..."
+            echo "Existing model ($EXISTING). Deploying canary 10%..."
             gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
               --region=${{ env.GCP_REGION }} \
               --model=${{ steps.upload.outputs.model_id }} \
@@ -172,7 +172,7 @@ jobs:
               --traffic-split=0=10,$EXISTING=90 \
               --project=${{ env.GCP_PROJECT_ID }}
           else
-            echo "No existing model. First deployment — 100% traffic."
+            echo "First deployment — 100% traffic."
             gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
               --region=${{ env.GCP_REGION }} \
               --model=${{ steps.upload.outputs.model_id }} \
@@ -185,7 +185,6 @@ jobs:
 
       - name: Notify production deployment
         run: |
-          echo "Production deployment complete (canary 10%)"
+          echo "Production deployment complete"
           echo "Model: ${{ steps.upload.outputs.model_id }}"
           echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
-          echo "Next: Monitor metrics, then promote to 100% traffic"
