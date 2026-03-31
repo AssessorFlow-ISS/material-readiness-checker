@@ -94,6 +94,24 @@ jobs:
             exit 1
           fi
 
+      - name: Undeploy from staging (save costs)
+        if: always()
+        run: |
+          DEPLOYED_ID=$(gcloud ai endpoints describe ${{ env.STAGING_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+          if [ -n "$DEPLOYED_ID" ]; then
+            echo "Undeploying model $DEPLOYED_ID from staging..."
+            gcloud ai endpoints undeploy-model ${{ env.STAGING_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --deployed-model-id=$DEPLOYED_ID \
+              --project=${{ env.GCP_PROJECT_ID }} || true
+            echo "Staging undeployed."
+          else
+            echo "No model deployed on staging — nothing to undeploy."
+          fi
+
       - name: Notify staging deployment
         run: |
           echo "Staging deployment complete"
