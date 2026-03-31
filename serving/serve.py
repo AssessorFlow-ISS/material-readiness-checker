@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -219,20 +220,21 @@ def log_prediction(result: dict):
     if len(metrics["predictions_log"]) > PREDICTIONS_LOG_MAX:
         metrics["predictions_log"] = metrics["predictions_log"][-PREDICTIONS_LOG_MAX:]
 
-    # Structured log — picked up by Cloud Logging / Fluentd
-    extra = {
-        "extra_data": {
-            "type": "prediction",
-            "file_name": result.get("file_name"),
-            "overall_readiness": result.get("overall_readiness"),
-            "overall_confidence": result.get("overall_confidence"),
-            "total_pages": result.get("total_pages"),
-            "readable_pages": result.get("readable_pages"),
-            "unreadable_pages": result.get("unreadable_pages"),
-            "inference_time_ms": result.get("inference_time_ms"),
-        }
+    # Structured log — print raw JSON to stdout so Cloud Logging
+    # parses it as top-level jsonPayload fields (not nested in message)
+    log_entry = {
+        "severity": "INFO",
+        "message": "prediction_complete",
+        "type": "prediction",
+        "file_name": result.get("file_name"),
+        "overall_readiness": result.get("overall_readiness"),
+        "overall_confidence": result.get("overall_confidence"),
+        "total_pages": result.get("total_pages"),
+        "readable_pages": result.get("readable_pages"),
+        "unreadable_pages": result.get("unreadable_pages"),
+        "inference_time_ms": result.get("inference_time_ms"),
     }
-    logger.info("prediction_complete", extra=extra)
+    print(json.dumps(log_entry), file=sys.stdout, flush=True)
 
 
 @app.on_event("startup")
