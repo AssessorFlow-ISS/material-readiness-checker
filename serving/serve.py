@@ -166,7 +166,7 @@ prediction_metrics = {
     "total_errors": 0,
     "latency_sum_ms": 0.0,
     "confidence_sum": 0.0,
-    "low_confidence_count": 0,     # confidence < 0.5
+    "low_confidence_count": 0,     # confidence < 0.8 (same as active learning)
     "predictions_log": [],          # last N predictions for drift analysis
 }
 PREDICTIONS_LOG_MAX = 1000  # keep last 1000 predictions
@@ -204,7 +204,7 @@ def log_prediction(result: dict):
     # Track confidence distribution
     for page in result.get("page_results", []):
         metrics["confidence_sum"] += page["confidence"]
-        if page["confidence"] < 0.5:
+        if page["confidence"] < 0.8:
             metrics["low_confidence_count"] += 1
 
     # Store for drift analysis (circular buffer)

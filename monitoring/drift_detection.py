@@ -190,8 +190,8 @@ def fetch_metrics_from_cloud_logging(project: str, hours: int = 24) -> dict:
         overall_conf = payload.get("overall_confidence", 0)
         confidence_sum += overall_conf * pages if pages > 0 else 0
 
-        # Estimate low confidence pages from overall confidence
-        if overall_conf < 0.5 and pages > 0:
+        # Low confidence — same 0.8 threshold as active learning in serve.py
+        if overall_conf < 0.8 and pages > 0:
             low_confidence_count += pages
 
     return {
