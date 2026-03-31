@@ -94,6 +94,24 @@ jobs:
             exit 1
           fi
 
+      - name: Undeploy from staging (save costs)
+        if: always()
+        run: |
+          DEPLOYED_ID=$(gcloud ai endpoints describe ${{ env.STAGING_ENDPOINT }} \
+            --region=${{ env.GCP_REGION }} \
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+          if [ -n "$DEPLOYED_ID" ]; then
+            echo "Undeploying model $DEPLOYED_ID from staging..."
+            gcloud ai endpoints undeploy-model ${{ env.STAGING_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --deployed-model-id=$DEPLOYED_ID \
+              --project=${{ env.GCP_PROJECT_ID }} || true
+            echo "Staging undeployed."
+          else
+            echo "No model deployed on staging."
+          fi
+
       - name: Notify staging deployment
         run: |
           echo "Staging deployment complete"
@@ -134,22 +152,38 @@ jobs:
           echo "model_id=$MODEL_ID" >> $GITHUB_OUTPUT
           echo "Model ID: $MODEL_ID"
 
-      - name: Deploy to production endpoint (canary 10%)
+      - name: Deploy to production endpoint
         run: |
-          echo "Deploying model ${{ steps.upload.outputs.model_id }} to production (canary 10%)..."
-          gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+          EXISTING=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
-            --model=${{ steps.upload.outputs.model_id }} \
-            --display-name=mrc-production-${{ github.sha }} \
-            --machine-type=n1-standard-2 \
-            --min-replica-count=1 \
-            --max-replica-count=2 \
-            --traffic-split=0=10 \
-            --project=${{ env.GCP_PROJECT_ID }}
+            --project=${{ env.GCP_PROJECT_ID }} \
+            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+
+          if [ -n "$EXISTING" ]; then
+            echo "Existing model ($EXISTING). Deploying canary 10%..."
+            gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --model=${{ steps.upload.outputs.model_id }} \
+              --display-name=mrc-production-${{ github.sha }} \
+              --machine-type=n1-standard-2 \
+              --min-replica-count=1 \
+              --max-replica-count=2 \
+              --traffic-split=0=10,$EXISTING=90 \
+              --project=${{ env.GCP_PROJECT_ID }}
+          else
+            echo "First deployment — 100% traffic."
+            gcloud ai endpoints deploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --model=${{ steps.upload.outputs.model_id }} \
+              --display-name=mrc-production-${{ github.sha }} \
+              --machine-type=n1-standard-2 \
+              --min-replica-count=1 \
+              --max-replica-count=2 \
+              --project=${{ env.GCP_PROJECT_ID }}
+          fi
 
       - name: Notify production deployment
         run: |
-          echo "Production deployment complete (canary 10%)"
+          echo "Production deployment complete"
           echo "Model: ${{ steps.upload.outputs.model_id }}"
           echo "Endpoint: ${{ env.PRODUCTION_ENDPOINT }}"
-          echo "Next: Monitor metrics, then promote to 100% traffic"
