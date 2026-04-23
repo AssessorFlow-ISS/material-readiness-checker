@@ -83,11 +83,12 @@ jobs:
           pytest tests/ -v --tb=short || echo "No tests directory yet — skipping"
 
   # ──────────────────────────────────────────────
-  # Job 3: Docker Build & Container Scan
-  # Builds image, scans with Trivy, saves as artifact for Job 4
+  # Job 3: Docker Build, Scan & Push
+  # Single job — build, scan, and push in one step.
+  # No GitHub artifact transfer needed.
   # ──────────────────────────────────────────────
-  docker-build-scan:
-    name: Docker Build & Scan
+  docker-build-scan-push:
+    name: Docker Build, Scan & Push
     runs-on: ubuntu-latest
     needs: [lint-and-sast, test]
     if: github.ref == 'refs/heads/test' || github.ref == 'refs/heads/main'
@@ -99,6 +100,10 @@ jobs:
         uses: google-github-actions/auth@v2
         with:
           credentials_json: ${{ secrets.GCP_SA_KEY }}
+
+      - name: Configure Docker for Artifact Registry
+        run: |
+          gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
 
       - name: Download model weights from Cloud Storage
         run: |
@@ -121,47 +126,7 @@ jobs:
           exit-code: "0"
           severity: "CRITICAL,HIGH"
 
-      - name: Save Docker image as artifact
+      - name: Push Docker image
         run: |
-          docker save ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }} \
-            ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest \
-            -o /tmp/mrc-image.tar
-
-      - name: Upload Docker image artifact
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: mrc-docker-image
-          path: /tmp/mrc-image.tar
-          retention-days: 1
-
-  # ──────────────────────────────────────────────
-  # Job 4: Push to Artifact Registry (test or main only)
-  # Reuses the image built and scanned in Job 3
-  # ──────────────────────────────────────────────
-  push-image:
-    name: Push to Artifact Registry
-    runs-on: ubuntu-latest
-    needs: [docker-build-scan]
-    if: github.ref == 'refs/heads/test' || github.ref == 'refs/heads/main'
-    steps:
-      - name: Authenticate to GCP
-        uses: google-github-actions/auth@v2
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
-
-      - name: Configure Docker for Artifact Registry
-        run: |
-          gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
-
-      - name: Download Docker image artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: mrc-docker-image
-          path: /tmp
-
-      - name: Load and push Docker image
-        run: |
-          docker load -i /tmp/mrc-image.tar
           docker push ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
           docker push ${{ env.DOCKER_REPO }}/${{ env.IMAGE_NAME }}:latest
