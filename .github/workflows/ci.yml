@@ -51,6 +51,7 @@ jobs:
 
       - name: Upload Bandit report
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: bandit-sast-report
@@ -127,6 +128,7 @@ jobs:
             -o /tmp/mrc-image.tar
 
       - name: Upload Docker image artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: mrc-docker-image
