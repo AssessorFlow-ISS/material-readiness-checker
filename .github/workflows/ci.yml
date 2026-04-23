@@ -6,6 +6,7 @@ on:
     branches: ["*"]
   pull_request:
     branches: [test, main]
+  workflow_dispatch:
 
 env:
   GCP_PROJECT_ID: aflow-491809
