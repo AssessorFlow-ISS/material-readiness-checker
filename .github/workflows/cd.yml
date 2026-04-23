@@ -154,11 +154,52 @@ jobs:
 
       - name: Deploy to production endpoint
         run: |
-          # Check if there's already a model deployed (for canary split)
-          EXISTING=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
+          # Get all deployed model IDs
+          DEPLOYED_IDS=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
             --region=${{ env.GCP_REGION }} \
             --project=${{ env.GCP_PROJECT_ID }} \
-            --format="value(deployedModels[0].id)" 2>/dev/null || echo "")
+            --format="value(deployedModels.id)" 2>/dev/null || echo "")
+
+          # Count deployed models
+          NUM_DEPLOYED=$(echo "$DEPLOYED_IDS" | tr ';' '\n' | grep -c . || echo "0")
+
+          if [ "$NUM_DEPLOYED" -ge 2 ]; then
+            # Already a canary in progress — undeploy the canary (lower traffic) first
+            echo "Found $NUM_DEPLOYED models deployed. Cleaning up old canary before deploying new one..."
+
+            # Get traffic split to find which model has lower traffic (the canary)
+            TRAFFIC_JSON=$(gcloud ai endpoints describe ${{ env.PRODUCTION_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --project=${{ env.GCP_PROJECT_ID }} \
+              --format="json(trafficSplit)" 2>/dev/null)
+
+            # Find the model with lowest traffic (old canary) and the primary
+            OLD_CANARY=$(echo "$TRAFFIC_JSON" | python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          split = data.get('trafficSplit', {})
+          if split:
+              canary = min(split, key=lambda k: int(split[k]))
+              primary = max(split, key=lambda k: int(split[k]))
+              print(f'{canary},{primary}')
+          ")
+            OLD_CANARY_ID=$(echo "$OLD_CANARY" | cut -d',' -f1)
+            PRIMARY_ID=$(echo "$OLD_CANARY" | cut -d',' -f2)
+
+            echo "Undeploying old canary $OLD_CANARY_ID, keeping primary $PRIMARY_ID at 100%..."
+            gcloud ai endpoints undeploy-model ${{ env.PRODUCTION_ENDPOINT }} \
+              --region=${{ env.GCP_REGION }} \
+              --deployed-model-id=$OLD_CANARY_ID \
+              --traffic-split=$PRIMARY_ID=100 \
+              --project=${{ env.GCP_PROJECT_ID }}
+
+            EXISTING=$PRIMARY_ID
+            echo "Old canary removed. Proceeding with new canary deployment..."
+          elif [ "$NUM_DEPLOYED" -eq 1 ]; then
+            EXISTING=$(echo "$DEPLOYED_IDS" | tr ';' '\n' | head -1)
+          else
+            EXISTING=""
+          fi
 
           if [ -n "$EXISTING" ]; then
             echo "Existing model ($EXISTING). Deploying canary 10%..."
